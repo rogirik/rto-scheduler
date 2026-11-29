@@ -14,14 +14,18 @@ import {
   ChevronDown,
   Edit2,
   Users,
-  Plus
+  Plus,
+  FileSpreadsheet,
+  Upload,
+  Download
 } from 'lucide-react';
 import { ApiService } from '../../../services/api';
 import { supabase } from '../../../services/supabase';
 import type { TermItem, HolidayItem } from '../../../services/api';
 
-// --- IMPORT THE NEW TEAM COMPONENT ---
+// --- IMPORT TEAM & EXCEL MODAL ---
 import { TeamSettings } from './TeamSettings';
+import { ExcelImportModal } from '../courses/ExcelImportModal';
 
 // --- AWARD PRESETS ---
 const AWARD_PRESETS = {
@@ -49,13 +53,13 @@ const AWARD_PRESETS = {
 };
 
 export const SettingsView = () => {
-  const [activeTab, setActiveTab] = useState<'industrial' | 'terms' | 'team'>('industrial');
+  const [activeTab, setActiveTab] = useState<'industrial' | 'terms' | 'team' | 'import'>('industrial');
 
   return (
     <div className="p-8 space-y-6">
       <div>
         <h2 className="text-2xl font-bold text-slate-800">System Configuration</h2>
-        <p className="text-slate-500">Manage Industrial Agreements, Calendar Terms, and Team Access.</p>
+        <p className="text-slate-500">Manage Industrial Agreements, Calendar Terms, Team Access, and Data Imports.</p>
       </div>
 
       {/* --- TABS NAVIGATION --- */}
@@ -92,6 +96,17 @@ export const SettingsView = () => {
           Team Management
           {activeTab === 'team' && <div className="absolute bottom-0 left-0 w-full h-0.5 bg-blue-600"></div>}
         </button>
+
+        <button
+          onClick={() => setActiveTab('import')}
+          className={`pb-3 flex items-center gap-2 font-medium text-sm transition-colors relative whitespace-nowrap ${
+            activeTab === 'import' ? 'text-blue-600' : 'text-slate-500 hover:text-slate-700'
+          }`}
+        >
+          <FileSpreadsheet size={18} />
+          Data Import
+          {activeTab === 'import' && <div className="absolute bottom-0 left-0 w-full h-0.5 bg-blue-600"></div>}
+        </button>
       </div>
 
       {/* --- MAIN CONTENT AREA --- */}
@@ -99,7 +114,80 @@ export const SettingsView = () => {
         {activeTab === 'industrial' && <IndustrialPanel />}
         {activeTab === 'terms' && <TermsPanel />}
         {activeTab === 'team' && <TeamSettings />}
+        {activeTab === 'import' && <DataImportPanel />}
       </div>
+    </div>
+  );
+};
+
+// --- SUB-COMPONENT: DATA IMPORT ---
+const DataImportPanel = () => {
+  const [isImportOpen, setIsImportOpen] = useState(false);
+  const [lastImportedAt, setLastImportedAt] = useState<string | null>(null);
+
+  return (
+    <div className="space-y-6 max-w-3xl">
+      <div>
+        <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
+          <FileSpreadsheet className="text-blue-600" size={20} />
+          Bulk Timetable Import (Excel)
+        </h3>
+        <p className="text-sm text-slate-500 mt-1">
+          Upload the 3-tab relational workbook to bulk-load Qualifications, Units, and Cohorts straight into your scheduler.
+        </p>
+      </div>
+
+      <div className="p-6 rounded-xl border border-slate-200 bg-slate-50/70 space-y-5">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
+          <div className="bg-white p-4 rounded-xl border border-slate-200">
+            <span className="text-xs font-bold text-blue-600 uppercase tracking-wider">Tab 1</span>
+            <h4 className="font-bold text-slate-800 mt-1">Qualifications</h4>
+            <p className="text-xs text-slate-500 mt-1">Creates or updates your course templates.</p>
+          </div>
+          <div className="bg-white p-4 rounded-xl border border-slate-200">
+            <span className="text-xs font-bold text-blue-600 uppercase tracking-wider">Tab 2</span>
+            <h4 className="font-bold text-slate-800 mt-1">Units</h4>
+            <p className="text-xs text-slate-500 mt-1">Loads unique subjects and links them via dropdowns.</p>
+          </div>
+          <div className="bg-white p-4 rounded-xl border border-slate-200">
+            <span className="text-xs font-bold text-blue-600 uppercase tracking-wider">Tab 3</span>
+            <h4 className="font-bold text-slate-800 mt-1">Cohorts</h4>
+            <p className="text-xs text-slate-500 mt-1">Schedules intakes with dates, days, times, and venues.</p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 pt-2">
+          <button
+            onClick={() => setIsImportOpen(true)}
+            className="px-5 py-2.5 bg-blue-600 text-white text-sm font-bold rounded-xl hover:bg-blue-700 flex items-center gap-2 shadow-sm transition-all"
+          >
+            <Upload size={18} />
+            Import from Excel (.xlsx)
+          </button>
+
+          <a
+            href="/RTO_Import_3Tab_Relational_Template-v2.xlsx"
+            download
+            className="px-4 py-2.5 bg-white text-slate-700 text-sm font-bold rounded-xl border border-slate-300 hover:bg-slate-100 flex items-center gap-2 transition-all"
+          >
+            <Download size={16} />
+            Download Blank Template
+          </a>
+        </div>
+
+        {lastImportedAt && (
+          <div className="flex items-center gap-2 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-2 rounded-lg">
+            <CheckCircle2 size={15} />
+            Last import completed at {lastImportedAt}. Head to Subjects or Courses to review your loaded data.
+          </div>
+        )}
+      </div>
+
+      <ExcelImportModal
+        isOpen={isImportOpen}
+        onClose={() => setIsImportOpen(false)}
+        onImportComplete={() => setLastImportedAt(new Date().toLocaleTimeString('en-AU'))}
+      />
     </div>
   );
 };

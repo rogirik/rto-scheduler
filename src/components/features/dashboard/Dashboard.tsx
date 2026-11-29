@@ -217,23 +217,17 @@ export const Dashboard = () => {
             
             const events = generateAllEventsForInstance(instance as any, instanceAcademicYears, template as any, subjects, teachers, safeOverrides);
 
-            // Flexible Overlap Detection for Dashboard
+            // Flexible Overlap Detection (checks actual time clashes, allowing morning + afternoon classes)
             if ((instance as any).scheduling_mode === 'flexible') {
-                const dateCounts: Record<string, number> = {};
-                let overlapFound = false;
-                for (const ev of events) {
-                    const dateStr = ev.start.toLocaleDateString('en-CA');
-                    dateCounts[dateStr] = (dateCounts[dateStr] || 0) + 1;
-                    if (dateCounts[dateStr] > 1) {
-                        overlapFound = true;
-                        break;
-                    }
-                }
+                const sorted = [...events].sort((a, b) => a.start.getTime() - b.start.getTime());
+                const overlapFound = sorted.some(
+                    (ev, idx) => idx < sorted.length - 1 && sorted[idx + 1].start.getTime() < ev.end.getTime()
+                );
                 if (overlapFound) {
                     newAlerts.push({
                         id: `overlap-${instance.id}`,
                         type: 'warning',
-                        message: `Flexible Cohort ${instance.name} has multiple subjects mapped to the same calendar day.`
+                        message: `Flexible Cohort ${instance.name} has overlapping class times on the same day.`
                     });
                 }
             }

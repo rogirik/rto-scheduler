@@ -79,14 +79,13 @@ export const generateAllEventsForInstance = (
     // Global Fallbacks
     const globalAllowedDays = instance.allowed_days || [1, 2, 3, 4, 5];
     const globalStartDate = instance.start_date;
+    const globalStartTime = instance.start_time || '09:00';
+    const globalHoursPerDay = instance.hours_per_day || 6;
     const isFlexible = instance.scheduling_mode === 'flexible';
     const subjectRules = instance.subject_rules || {};
 
-    const hoursPerDay = instance.hours_per_day || 6;
-    const [startHour, startMinute] = (instance.start_time || '09:00').split(':').map(Number);
-    
     // We only use this global tracker if we are in Consecutive mode
-    let consecutiveCurrentDate = parseAsLocal(globalStartDate, instance.start_time || '09:00');
+    let consecutiveCurrentDate = parseAsLocal(globalStartDate, globalStartTime);
     
     const yearsMap: Record<string, AcademicYear> = {};
     if (Array.isArray(academicYears)) academicYears.forEach(y => yearsMap[String(y.id)] = y);
@@ -108,14 +107,20 @@ export const generateAllEventsForInstance = (
         
         let hoursToSchedule = (subject.hours && subject.hours > 0) ? subject.hours : 40;
 
-        // --- THE FLEXIBLE SWITCH ---
-        // Determine the start date and allowed days for this SPECIFIC subject
+        // --- PER-UNIT OVERRIDES (Works in both Consecutive & Flexible modes) ---
         const rule = subjectRules[subject.id];
         const subjectAllowedDays = (isFlexible && rule?.allowed_days?.length > 0) ? rule.allowed_days : globalAllowedDays;
         
+        // Per-unit start time override (falls back to cohort global start_time)
+        const effectiveStartTime = rule?.start_time || globalStartTime;
+        const [unitStartHour, unitStartMinute] = effectiveStartTime.split(':').map(Number);
+
+        // Optional per-unit session length override (falls back to cohort hours_per_day)
+        const effectiveHoursPerDay = (rule?.hours_per_day && rule.hours_per_day > 0) ? Number(rule.hours_per_day) : globalHoursPerDay;
+        
         // If Flexible, start counting from the subject's specific start date. If Consecutive, pick up where the last subject left off.
         let subjectSearchDate = isFlexible 
-            ? parseAsLocal(rule?.start_date || globalStartDate, instance.start_time || '09:00')
+            ? parseAsLocal(rule?.start_date || globalStartDate, effectiveStartTime)
             : new Date(consecutiveCurrentDate);
 
         while (hoursToSchedule > 0) {
@@ -153,13 +158,26 @@ export const generateAllEventsForInstance = (
                 consecutiveCurrentDate = new Date(subjectSearchDate);
             }
 
-            const hoursThisSession = Math.min(hoursToSchedule, hoursPerDay);
-            const start = new Date(sessionDate); start.setHours(startHour, startMinute, 0, 0);
-            const end = new Date(start); end.setHours(start.getHours() + Math.floor(hoursThisSession), start.getMinutes() + ((hoursThisSession % 1) * 60), 0, 0);
+            const hoursThisSession = Math.min(hoursToSchedule, effectiveHoursPerDay);
+            const start = new Date(sessionDate);
+            start.setHours(unitStartHour || 0, unitStartMinute || 0, 0, 0);
+            const end = new Date(start);
+            end.setHours(
+                start.getHours() + Math.floor(hoursThisSession),
+                start.getMinutes() + Math.round((hoursThisSession % 1) * 60),
+                0,
+                0
+            );
 
             events.push({
-                id: `${instance.id}-${subject.id}-${events.length}`, instanceId: instance.id, subjectId: subject.id,
-                start, end, summary: subject.name, courseName: instance.name, hours: hoursThisSession
+                id: `${instance.id}-${subject.id}-${events.length}`,
+                instanceId: instance.id,
+                subjectId: subject.id,
+                start,
+                end,
+                summary: subject.name,
+                courseName: instance.name,
+                hours: hoursThisSession
             });
 
             hoursToSchedule -= hoursThisSession;
