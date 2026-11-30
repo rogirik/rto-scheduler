@@ -13,7 +13,9 @@ import {
   Download,
   Printer,
   Globe,
-  MapPin
+  MapPin,
+  GraduationCap,
+  Layers
 } from 'lucide-react';
 
 const MONTH_NAMES = [
@@ -21,6 +23,26 @@ const MONTH_NAMES = [
   'July', 'August', 'September', 'October', 'November', 'December'
 ];
 const DAYS_OF_WEEK = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+// Tasteful palette to visually distinguish cohorts in "Show All" mode
+const COHORT_COLORS = [
+  '#2563eb', // blue-600
+  '#7c3aed', // violet-600
+  '#0d9488', // teal-600
+  '#d97706', // amber-600
+  '#db2777', // pink-600
+  '#059669', // emerald-600
+  '#4f46e5', // indigo-600
+  '#ea580c'  // orange-600
+];
+
+const getCohortColor = (instanceId: string) => {
+  let hash = 0;
+  for (let i = 0; i < instanceId.length; i++) {
+    hash = instanceId.charCodeAt(i) + ((hash << 5) - hash);
+  }
+  return COHORT_COLORS[Math.abs(hash) % COHORT_COLORS.length];
+};
 
 const getLocalIsoString = (date: Date) => {
   const y = date.getFullYear();
@@ -217,7 +239,6 @@ export const CalendarView = () => {
             );
             const teacher = filteredTeachers.find((t: any) => t.id === allocation?.teacher_id);
 
-            // Preserve the exact per-unit start & end times computed by scheduler.ts
             const eventStart = ev.start instanceof Date ? ev.start : new Date(ev.start);
             const eventEnd = ev.end instanceof Date ? ev.end : new Date(ev.end);
 
@@ -292,6 +313,38 @@ export const CalendarView = () => {
       : filterType === 'teacher'
       ? events.filter((e) => e.teacherId === selectedFilter)
       : events.filter((e) => e.instanceId === selectedFilter);
+
+  // Group a day's events by cohort when in "Show All" mode
+  const groupDayEventsByCohort = (dayEvents: any[]) => {
+    const groups = new Map<string, any[]>();
+    dayEvents.forEach((ev) => {
+      const key = ev.instanceId || ev.courseName;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key)!.push(ev);
+    });
+
+    return Array.from(groups.entries())
+      .map(([instanceId, units]) => {
+        const sortedUnits = [...units].sort((a, b) => a.start.getTime() - b.start.getTime());
+        const earliestStart = sortedUnits[0].start;
+        const latestEnd = sortedUnits.reduce(
+          (max, u) => (u.end.getTime() > max.getTime() ? u.end : max),
+          sortedUnits[0].end
+        );
+
+        return {
+          isGroupedCohort: true,
+          instanceId,
+          courseName: sortedUnits[0].courseName,
+          start: earliestStart,
+          end: latestEnd,
+          location: sortedUnits[0].location,
+          cohortColor: getCohortColor(instanceId),
+          units: sortedUnits
+        };
+      })
+      .sort((a, b) => a.start.getTime() - b.start.getTime());
+  };
 
   const getTermForDate = (date: Date) => {
     const time = date.getTime();
@@ -500,15 +553,15 @@ export const CalendarView = () => {
               onChange={(e) => handleFilterChange(e.target.value)}
               className="pl-10 pr-4 py-2 border border-slate-300 rounded-lg bg-white text-sm font-medium outline-none focus:ring-2 focus:ring-blue-500 shadow-sm cursor-pointer min-w-[240px]"
             >
-              <option value="all">Show All</option>
-              <optgroup label="Cohorts">
+              <option value="all">Show All (By Course)</option>
+              <optgroup label="Cohorts (Unit Detail)">
                 {instances.map((inst) => (
                   <option key={inst.id} value={inst.id}>
                     {inst.name}
                   </option>
                 ))}
               </optgroup>
-              <optgroup label="Teachers">
+              <optgroup label="Teachers (Unit Detail)">
                 {teachers.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.name}
@@ -517,6 +570,15 @@ export const CalendarView = () => {
               </optgroup>
             </select>
           </div>
+
+          {filterType !== 'all' && (
+            <button
+              onClick={() => handleFilterChange('all')}
+              className="text-xs font-bold text-slate-500 hover:text-blue-600 bg-white border border-slate-200 px-2.5 py-1.5 rounded-lg transition-colors"
+            >
+              Clear Filter
+            </button>
+          )}
         </div>
 
         <div className="flex gap-2">
@@ -566,9 +628,13 @@ export const CalendarView = () => {
           const cellDate = new Date(year, month, day);
           const dateKey = getLocalIsoString(cellDate);
 
-          const dayEvents = filteredEvents
+          const rawDayEvents = filteredEvents
             .filter((e) => getLocalIsoString(e.start) === dateKey)
             .sort((a, b) => a.start.getTime() - b.start.getTime());
+
+          const displayItems =
+            filterType === 'all' ? groupDayEventsByCohort(rawDayEvents) : rawDayEvents;
+
           const isToday = getLocalIsoString(new Date()) === dateKey;
           const isNonWorkingDay = isSchoolHoliday(cellDate) || !!holidayMap[dateKey];
 
@@ -590,38 +656,65 @@ export const CalendarView = () => {
                   {day}
                 </span>
                 <div className="flex items-center gap-1">
-                  {dayEvents.length > 0 && (
+                  {displayItems.length > 0 && (
                     <span className="text-[10px] bg-white border border-slate-200 px-1.5 py-0.5 rounded text-slate-500 font-bold shadow-sm">
-                      {dayEvents.length}
+                      {displayItems.length}
                     </span>
                   )}
                 </div>
               </div>
 
               <div className="space-y-1.5 overflow-y-auto max-h-[140px] pr-1 custom-scrollbar">
-                {dayEvents.map((ev, i) => (
-                  <div
-                    key={i}
-                    onClick={() => setSelectedEvent(ev)}
-                    className={`text-[10px] p-1.5 rounded border-l-4 shadow-sm cursor-pointer transition-transform hover:scale-[1.02] active:scale-95 ${
-                      ev.isUnassigned ? 'bg-slate-100 border-slate-300 text-slate-500' : 'text-white'
-                    }`}
-                    style={{
-                      backgroundColor: ev.isUnassigned ? '#f1f5f9' : ev.teacherColor,
-                      borderColor: ev.isUnassigned ? '#cbd5e1' : undefined
-                    }}
-                  >
-                    <div className="flex items-center justify-between gap-1 font-bold">
-                      <span className="truncate">{ev.summary}</span>
-                      <span className="shrink-0 font-mono text-[9px] opacity-85">
-                        {formatTimeShort(ev.start)}
-                      </span>
-                    </div>
-                    <div className="truncate opacity-90 flex items-center gap-1">
-                      <User size={8} /> {ev.teacherName}
-                    </div>
-                  </div>
-                ))}
+                {filterType === 'all'
+                  ? displayItems.map((group: any, i: number) => (
+                      <div
+                        key={i}
+                        onClick={() => setSelectedEvent(group)}
+                        className="text-[10px] p-1.5 rounded border-l-4 shadow-sm cursor-pointer transition-transform hover:scale-[1.02] active:scale-95 text-white"
+                        style={{
+                          backgroundColor: group.cohortColor,
+                          borderColor: 'rgba(255,255,255,0.4)'
+                        }}
+                      >
+                        <div className="flex items-center justify-between gap-1 font-bold">
+                          <span className="truncate flex items-center gap-1">
+                            <GraduationCap size={10} className="shrink-0" />
+                            {group.courseName}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between opacity-90 mt-0.5 text-[9px]">
+                          <span className="font-mono">
+                            {formatTimeShort(group.start)}–{formatTimeShort(group.end)}
+                          </span>
+                          <span className="bg-black/20 px-1 rounded font-bold">
+                            {group.units.length} {group.units.length === 1 ? 'unit' : 'units'}
+                          </span>
+                        </div>
+                      </div>
+                    ))
+                  : displayItems.map((ev: any, i: number) => (
+                      <div
+                        key={i}
+                        onClick={() => setSelectedEvent(ev)}
+                        className={`text-[10px] p-1.5 rounded border-l-4 shadow-sm cursor-pointer transition-transform hover:scale-[1.02] active:scale-95 ${
+                          ev.isUnassigned ? 'bg-slate-100 border-slate-300 text-slate-500' : 'text-white'
+                        }`}
+                        style={{
+                          backgroundColor: ev.isUnassigned ? '#f1f5f9' : ev.teacherColor,
+                          borderColor: ev.isUnassigned ? '#cbd5e1' : undefined
+                        }}
+                      >
+                        <div className="flex items-center justify-between gap-1 font-bold">
+                          <span className="truncate">{ev.summary}</span>
+                          <span className="shrink-0 font-mono text-[9px] opacity-85">
+                            {formatTimeShort(ev.start)}
+                          </span>
+                        </div>
+                        <div className="truncate opacity-90 flex items-center gap-1">
+                          <User size={8} /> {ev.teacherName}
+                        </div>
+                      </div>
+                    ))}
               </div>
             </div>
           );
@@ -634,103 +727,193 @@ export const CalendarView = () => {
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/20 backdrop-blur-sm p-4"
           onClick={() => setSelectedEvent(null)}
         >
-          <div
-            className="bg-white rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden animate-in fade-in zoom-in duration-200"
-            onClick={(e) => e.stopPropagation()}
-          >
+          {selectedEvent.isGroupedCohort ? (
+            /* GROUPED COHORT POPUP (from "Show All" view) */
             <div
-              className="h-24 relative p-6 flex flex-col justify-end"
-              style={{ backgroundColor: selectedEvent.teacherColor }}
+              className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-in fade-in zoom-in duration-200"
+              onClick={(e) => e.stopPropagation()}
             >
-              <button
-                onClick={() => setSelectedEvent(null)}
-                className="absolute top-4 right-4 bg-black/10 hover:bg-black/20 text-white rounded-full p-1 transition-colors"
+              <div
+                className="p-6 relative text-white"
+                style={{ backgroundColor: selectedEvent.cohortColor }}
               >
-                <X size={18} />
-              </button>
-              <h3 className="text-white font-bold text-xl drop-shadow-md leading-tight">
-                {selectedEvent.summary}
-              </h3>
-            </div>
-            <div className="p-6 space-y-4">
-              <div className="flex items-start gap-3">
-                <div className="p-2 bg-slate-100 rounded-lg text-slate-500">
-                  <Clock size={20} />
+                <button
+                  onClick={() => setSelectedEvent(null)}
+                  className="absolute top-4 right-4 bg-black/15 hover:bg-black/25 text-white rounded-full p-1 transition-colors"
+                >
+                  <X size={18} />
+                </button>
+                <div className="text-xs font-bold uppercase tracking-wider opacity-85 flex items-center gap-1.5 mb-1">
+                  <GraduationCap size={14} /> Cohort Day Summary
                 </div>
-                <div>
-                  <div className="font-bold text-slate-800">
+                <h3 className="font-bold text-xl leading-tight pr-6">
+                  {selectedEvent.courseName}
+                </h3>
+                <div className="text-xs opacity-90 mt-2 flex items-center gap-3">
+                  <span>
                     {selectedEvent.start.toLocaleDateString('en-AU', {
                       weekday: 'long',
                       day: 'numeric',
                       month: 'long'
                     })}
-                  </div>
-                  <div className="text-sm text-slate-500">
-                    {selectedEvent.start.toLocaleTimeString('en-AU', {
-                      hour: '2-digit',
-                      minute: '2-digit'
-                    })}{' '}
-                    -{' '}
-                    {selectedEvent.end.toLocaleTimeString('en-AU', {
-                      hour: '2-digit',
-                      minute: '2-digit'
-                    })}
-                  </div>
+                  </span>
+                  <span>&bull;</span>
+                  <span className="font-mono">
+                    {formatTimeShort(selectedEvent.start)}–{formatTimeShort(selectedEvent.end)}
+                  </span>
                 </div>
               </div>
 
-              <div className="flex items-start gap-3">
-                <div className="p-2 bg-slate-100 rounded-lg text-slate-500">
-                  <User size={20} />
+              <div className="p-5 space-y-4">
+                <div className="text-xs font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
+                  <Layers size={13} /> Scheduled Units ({selectedEvent.units.length})
                 </div>
-                <div>
-                  <div className="font-bold text-slate-800">{selectedEvent.teacherName}</div>
-                  {selectedEvent.teacherEmail && (
-                    <div className="text-sm text-slate-500">{selectedEvent.teacherEmail}</div>
-                  )}
-                </div>
-              </div>
 
-              <div className="pt-4 border-t border-slate-100 grid grid-cols-2 gap-3">
-                <div>
-                  <div className="text-xs font-bold text-slate-400 uppercase mb-1">Cohort</div>
-                  <div
-                    className="font-medium text-slate-700 bg-slate-50 px-3 py-2 rounded-lg border border-slate-100 truncate"
-                    title={selectedEvent.courseName}
-                  >
-                    {selectedEvent.courseName}
-                  </div>
+                <div className="space-y-2 max-h-60 overflow-y-auto pr-1 custom-scrollbar">
+                  {selectedEvent.units.map((u: any, idx: number) => (
+                    <div
+                      key={idx}
+                      className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-start justify-between gap-3"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="font-bold text-sm text-slate-800 leading-snug">
+                          {u.summary}
+                        </div>
+                        <div className="text-xs text-slate-500 mt-1 flex items-center gap-2">
+                          <span className="font-mono font-semibold text-blue-600">
+                            {formatTimeShort(u.start)}–{formatTimeShort(u.end)}
+                          </span>
+                          <span>&bull;</span>
+                          <span className="flex items-center gap-1 truncate">
+                            <User size={11} /> {u.teacherName}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
                 </div>
-                <div>
-                  <div className="text-xs font-bold text-slate-400 uppercase mb-1">Delivery</div>
-                  <div
-                    className={`font-medium px-3 py-2 rounded-lg border flex items-center gap-1.5 ${
-                      selectedEvent.location && selectedEvent.location.includes('Online')
-                        ? 'bg-blue-50 text-blue-700 border-blue-100'
-                        : 'bg-purple-50 text-purple-700 border-purple-100'
-                    }`}
-                  >
+
+                <div className="pt-2 border-t border-slate-100 flex justify-between items-center">
+                  <span className="text-xs text-slate-500 flex items-center gap-1">
                     {selectedEvent.location && selectedEvent.location.includes('Online') ? (
-                      <Globe size={14} />
+                      <Globe size={13} className="text-blue-500" />
                     ) : (
-                      <MapPin size={14} />
+                      <MapPin size={13} className="text-purple-500" />
                     )}
                     {selectedEvent.location || 'On Campus'}
-                  </div>
-                </div>
-              </div>
-
-              <div className="pt-1 border-t border-slate-100">
-                <div className="text-xs font-bold text-slate-400 uppercase mb-1 mt-3">
-                  Full Unit Schedule
-                </div>
-                <div className="font-medium text-slate-700 bg-slate-50 px-3 py-2 rounded-lg border border-slate-100 flex items-center gap-2">
-                  <CalIcon size={16} className="text-slate-400" />{' '}
-                  {getUnitRangeForEvent(selectedEvent)}
+                  </span>
+                  <button
+                    onClick={() => {
+                      handleFilterChange(selectedEvent.instanceId);
+                      setSelectedEvent(null);
+                    }}
+                    className="px-4 py-2 bg-blue-600 text-white text-xs font-bold rounded-lg hover:bg-blue-700 transition-colors shadow-sm"
+                  >
+                    Filter to This Cohort
+                  </button>
                 </div>
               </div>
             </div>
-          </div>
+          ) : (
+            /* INDIVIDUAL UNIT POPUP (from filtered view) */
+            <div
+              className="bg-white rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden animate-in fade-in zoom-in duration-200"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div
+                className="h-24 relative p-6 flex flex-col justify-end"
+                style={{ backgroundColor: selectedEvent.teacherColor }}
+              >
+                <button
+                  onClick={() => setSelectedEvent(null)}
+                  className="absolute top-4 right-4 bg-black/10 hover:bg-black/20 text-white rounded-full p-1 transition-colors"
+                >
+                  <X size={18} />
+                </button>
+                <h3 className="text-white font-bold text-xl drop-shadow-md leading-tight">
+                  {selectedEvent.summary}
+                </h3>
+              </div>
+              <div className="p-6 space-y-4">
+                <div className="flex items-start gap-3">
+                  <div className="p-2 bg-slate-100 rounded-lg text-slate-500">
+                    <Clock size={20} />
+                  </div>
+                  <div>
+                    <div className="font-bold text-slate-800">
+                      {selectedEvent.start.toLocaleDateString('en-AU', {
+                        weekday: 'long',
+                        day: 'numeric',
+                        month: 'long'
+                      })}
+                    </div>
+                    <div className="text-sm text-slate-500">
+                      {selectedEvent.start.toLocaleTimeString('en-AU', {
+                        hour: '2-digit',
+                        minute: '2-digit'
+                      })}{' '}
+                      -{' '}
+                      {selectedEvent.end.toLocaleTimeString('en-AU', {
+                        hour: '2-digit',
+                        minute: '2-digit'
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-3">
+                  <div className="p-2 bg-slate-100 rounded-lg text-slate-500">
+                    <User size={20} />
+                  </div>
+                  <div>
+                    <div className="font-bold text-slate-800">{selectedEvent.teacherName}</div>
+                    {selectedEvent.teacherEmail && (
+                      <div className="text-sm text-slate-500">{selectedEvent.teacherEmail}</div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="pt-4 border-t border-slate-100 grid grid-cols-2 gap-3">
+                  <div>
+                    <div className="text-xs font-bold text-slate-400 uppercase mb-1">Cohort</div>
+                    <div
+                      className="font-medium text-slate-700 bg-slate-50 px-3 py-2 rounded-lg border border-slate-100 truncate"
+                      title={selectedEvent.courseName}
+                    >
+                      {selectedEvent.courseName}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold text-slate-400 uppercase mb-1">Delivery</div>
+                    <div
+                      className={`font-medium px-3 py-2 rounded-lg border flex items-center gap-1.5 ${
+                        selectedEvent.location && selectedEvent.location.includes('Online')
+                          ? 'bg-blue-50 text-blue-700 border-blue-100'
+                          : 'bg-purple-50 text-purple-700 border-purple-100'
+                      }`}
+                    >
+                      {selectedEvent.location && selectedEvent.location.includes('Online') ? (
+                        <Globe size={14} />
+                      ) : (
+                        <MapPin size={14} />
+                      )}
+                      {selectedEvent.location || 'On Campus'}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="pt-1 border-t border-slate-100">
+                  <div className="text-xs font-bold text-slate-400 uppercase mb-1 mt-3">
+                    Full Unit Schedule
+                  </div>
+                  <div className="font-medium text-slate-700 bg-slate-50 px-3 py-2 rounded-lg border border-slate-100 flex items-center gap-2">
+                    <CalIcon size={16} className="text-slate-400" />{' '}
+                    {getUnitRangeForEvent(selectedEvent)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

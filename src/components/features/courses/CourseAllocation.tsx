@@ -13,6 +13,92 @@ interface Props {
   onUpdate: () => void;
 }
 
+const DAY_NAME_TO_NUM: Record<string, number> = {
+  sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6
+};
+
+const normalizeDayNumbers = (days: any): number[] => {
+  if (!Array.isArray(days)) return [1, 2, 3, 4, 5];
+  const nums = days
+    .map((d) => {
+      if (typeof d === 'number' && d >= 0 && d <= 6) return d;
+      if (typeof d === 'string') {
+        if (/^[0-6]$/.test(d.trim())) return Number(d.trim());
+        return DAY_NAME_TO_NUM[d.trim().toLowerCase().slice(0, 3)];
+      }
+      return undefined;
+    })
+    .filter((n): n is number => n !== undefined);
+  return nums.length > 0 ? nums : [1, 2, 3, 4, 5];
+};
+
+const getFilteredAndNormalizedYears = (rawYears: any[], targetState: string) => {
+  const cleanState = (targetState || 'VIC').toUpperCase();
+
+  return rawYears
+    .filter((y) => {
+      const s = (y.state || '').toString().toUpperCase();
+      if (s === 'NATIONAL' || s === 'ALL' || s === cleanState) return true;
+      if (y.id && String(y.id).toUpperCase().includes(`-${cleanState}`)) return true;
+      if (!s && !String(y.id).includes('-')) return true;
+      return false;
+    })
+    .map((y) => {
+      let t = y.terms;
+      while (typeof t === 'string') {
+        try { t = JSON.parse(t); } catch (e) { break; }
+      }
+      let h = y.holidays;
+      while (typeof h === 'string') {
+        try { h = JSON.parse(h); } catch (e) { break; }
+      }
+
+      const terms = (Array.isArray(t) ? t : []).map((term: any) => ({
+        ...term,
+        start_date: term.start_date || term.start,
+        end_date: term.end_date || term.end,
+        start: term.start || term.start_date,
+        end: term.end || term.end_date,
+        state: cleanState
+      }));
+
+      const holidays = (Array.isArray(h) ? h : []).map((hol: any) => ({
+        ...hol,
+        date: hol.date || hol.start || hol.start_date,
+        state: cleanState
+      }));
+
+      return {
+        ...y,
+        terms,
+        holidays,
+        id: parseInt(String(y.id).split('-')[0], 10)
+      };
+    });
+};
+
+const getInstanceOverrides = (inst: any) => {
+  let rules = inst.subject_rules || {};
+  if (typeof rules === 'string') {
+    try { rules = JSON.parse(rules); } catch (e) { rules = {}; }
+  }
+  const adds = Array.isArray(rules._additional_dates)
+    ? rules._additional_dates
+    : Array.isArray(inst.additional_dates)
+    ? inst.additional_dates
+    : [];
+  const rems = Array.isArray(rules._excluded_dates)
+    ? rules._excluded_dates
+    : Array.isArray(inst.excluded_dates)
+    ? inst.excluded_dates
+    : [];
+
+  return [
+    ...adds.map((d: string) => ({ instance_id: inst.id, override_date: d, action_type: 'add' })),
+    ...rems.map((d: string) => ({ instance_id: inst.id, override_date: d, action_type: 'remove' }))
+  ];
+};
+
 export const CourseAllocation = ({ instance, onClose, onUpdate }: Props) => {
   const [loading, setLoading] = useState(true);
   
@@ -51,7 +137,11 @@ export const CourseAllocation = ({ instance, onClose, onUpdate }: Props) => {
         
         if (user) {
             try {
-                const { data: profile } = await supabase.from('user_profiles').select('organization_id').eq('id', user.id).single();
+                const { data: profile } = await supabase
+                  .from('user_profiles')
+                  .select('organization_id')
+                  .eq('id', user.id)
+                  .maybeSingle();
                 if (profile) myOrgId = profile.organization_id;
             } catch (e) {}
 
@@ -65,9 +155,15 @@ export const CourseAllocation = ({ instance, onClose, onUpdate }: Props) => {
                 return item.user_id === user.id;
             };
 
+            const isMineOrGlobal = (item: any) => {
+                if (!item.organization_id) return true;
+                if (myOrgId) return item.organization_id === myOrgId;
+                return item.user_id === user.id;
+            };
+
             validTeachers = validTeachers.filter(isMine);
             setAllInstances((instData || []).filter(isMine));
-            setAllTemplates((tempData || []).filter(isMine));
+            setAllTemplates((tempData || []).filter(isMineOrGlobal));
         } else {
             setAllInstances(instData || []);
             setAllTemplates(tempData || []);
@@ -96,11 +192,27 @@ export const CourseAllocation = ({ instance, onClose, onUpdate }: Props) => {
       const dayMap: Record<string, Set<number>> = {};
 
       allInstances.forEach(inst => {
-          if (inst.status === 'completed') return;
+          if (inst.status === 'completed' || inst.status === 'archived') return;
           const temp = allTemplates.find(t => t.id === inst.template_id);
           if (!temp) return;
 
-          const events = generateAllEventsForInstance(inst, academicYears, temp as any, subjects, teachers);
+          const instState = ((inst as any).state || 'VIC').toString().toUpperCase();
+          const normalizedYears = getFilteredAndNormalizedYears(academicYears, instState);
+          const safeOverrides = getInstanceOverrides(inst);
+
+          const normalizedInst = {
+            ...inst,
+            allowed_days: normalizeDayNumbers(inst.allowed_days)
+          };
+
+          const events = generateAllEventsForInstance(
+            normalizedInst as any,
+            normalizedYears as any,
+            temp as any,
+            subjects,
+            teachers,
+            safeOverrides
+          );
           const taggedEvents = events.map(e => ({ ...e, instanceId: inst.id, instanceName: inst.name }));
 
           if (inst.id === instance.id) {
@@ -188,13 +300,13 @@ export const CourseAllocation = ({ instance, onClose, onUpdate }: Props) => {
       // 4. Weekly Day Check
       const requiredDays = subjectRequiredDays[subjectId] && subjectRequiredDays[subjectId].length > 0 
           ? subjectRequiredDays[subjectId] 
-          : (instance.allowed_days || [1, 2, 3, 4, 5]);
+          : normalizeDayNumbers(instance.allowed_days);
 
       const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
       for (const day of requiredDays) {
           if (day === 0) continue; 
           if (!isTeacherAvailableOnDay(teacher, day)) {
-              return { available: false, reason: `Not available on ${dayNames[day]}` };
+              return { available: false, reason: `Not available on ${dayNames[day] || 'scheduled day'}` };
           }
       }
 
@@ -202,7 +314,6 @@ export const CourseAllocation = ({ instance, onClose, onUpdate }: Props) => {
       const proposedEvents = currentInstanceEvents.filter(e => e.subjectId === subjectId);
       const existingEvents = teacherSchedules[teacherId] || [];
 
-      // Extract Blackout/Leave Data
       let blackouts: any[] = [];
       if (Array.isArray((teacher as any).blackout_dates)) {
           blackouts = (teacher as any).blackout_dates;
@@ -234,7 +345,7 @@ export const CourseAllocation = ({ instance, onClose, onUpdate }: Props) => {
               }
           }
 
-          // C: Check Schedule Clashes
+          // C: Check Schedule Clashes (exact time overlap, allows morning + afternoon)
           for (const existEv of existingEvents) {
               if (existEv.instanceId === instance.id && existEv.subjectId === subjectId) continue;
 
