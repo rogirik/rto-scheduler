@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { ApiService } from '../../../services/api';
 import { supabase } from '../../../services/supabase'; 
 import type { Teacher, DaySchedule, Subject } from '../../../services/api';
-import { Trash2, RotateCcw, AlertTriangle, Clock, Loader2, X, Save, CalendarOff, Plus, BookOpen } from 'lucide-react';
+import { Trash2, RotateCcw, AlertTriangle, Clock, Loader2, X, CalendarOff, Plus, BookOpen, CheckSquare, Square } from 'lucide-react';
 
 interface TeacherFormProps {
   initialData?: Teacher | null;
@@ -62,7 +62,11 @@ export const TeacherForm = ({ initialData, onClose, onSuccess }: TeacherFormProp
             if (user) {
                 let myOrgId = null;
                 try {
-                    const { data: profile } = await supabase.from('user_profiles').select('organization_id').eq('id', user.id).single();
+                    const { data: profile } = await supabase
+                      .from('user_profiles')
+                      .select('organization_id')
+                      .eq('id', user.id)
+                      .maybeSingle();
                     if (profile) myOrgId = profile.organization_id;
                 } catch(e) {}
                 
@@ -147,6 +151,17 @@ export const TeacherForm = ({ initialData, onClose, onSuccess }: TeacherFormProp
               return { ...prev, competencies: [...prev.competencies, subjectId] };
           }
       });
+  };
+
+  const allSubjectsSelected =
+    subjects.length > 0 && subjects.every(sub => formData.competencies.includes(sub.id));
+
+  const handleToggleAllCompetencies = () => {
+      if (allSubjectsSelected) {
+          setFormData(prev => ({ ...prev, competencies: [] }));
+      } else {
+          setFormData(prev => ({ ...prev, competencies: subjects.map(s => s.id) }));
+      }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -345,9 +360,33 @@ export const TeacherForm = ({ initialData, onClose, onSuccess }: TeacherFormProp
 
             {/* --- COMPETENCY MATRIX --- */}
             <div className="border border-blue-200 rounded-xl p-5 bg-blue-50/30 space-y-3">
-                <label className="block text-sm font-bold text-blue-900 flex items-center gap-2 border-b border-blue-200 pb-3">
-                  <BookOpen size={16} /> Qualified Subjects (Competency Matrix)
-                </label>
+                <div className="flex items-center justify-between gap-2 border-b border-blue-200 pb-3">
+                  <label className="text-sm font-bold text-blue-900 flex items-center gap-2">
+                    <BookOpen size={16} /> Qualified Subjects (Competency Matrix)
+                  </label>
+                  {subjects.length > 0 && (
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-bold text-blue-700">
+                        {formData.competencies.filter(id => subjects.some(s => s.id === id)).length} / {subjects.length}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleToggleAllCompetencies}
+                        className="text-xs font-bold px-2.5 py-1 rounded-lg bg-white border border-blue-200 text-blue-700 hover:bg-blue-100 transition-colors flex items-center gap-1.5 shadow-sm"
+                      >
+                        {allSubjectsSelected ? (
+                          <>
+                            <Square size={13} /> Clear All
+                          </>
+                        ) : (
+                          <>
+                            <CheckSquare size={13} /> Select All
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
+                </div>
                 <p className="text-xs text-blue-700">Select the units/clusters this trainer is legally qualified to deliver.</p>
                 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-48 overflow-y-auto p-1 custom-scrollbar bg-white rounded-lg border border-slate-200">

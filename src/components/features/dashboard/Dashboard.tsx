@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { ApiService } from '../../../services/api';
 import { supabase } from '../../../services/supabase';
@@ -12,13 +12,11 @@ import {
   Loader2, 
   AlertCircle, 
   CheckCircle2, 
-  MoreHorizontal, 
   Bell, 
   AlertTriangle,
   User,
   Clock,
   BookOpen,
-  Award,
   CalendarOff,
   Plus,
   Trash2
@@ -27,7 +25,25 @@ import {
 // Mobile View
 import { TeacherMobileAgenda } from '../mobile/TeacherMobileAgenda';
 
-// --- ADDED FIXES FOR DATA NORMALIZATION ---
+const DAY_NAME_TO_NUM: Record<string, number> = {
+  sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6
+};
+
+const normalizeDayNumbers = (days: any): number[] => {
+  if (!Array.isArray(days)) return [1, 2, 3, 4, 5];
+  const nums = days
+    .map((d) => {
+      if (typeof d === 'number' && d >= 0 && d <= 6) return d;
+      if (typeof d === 'string') {
+        if (/^[0-6]$/.test(d.trim())) return Number(d.trim());
+        return DAY_NAME_TO_NUM[d.trim().toLowerCase().slice(0, 3)];
+      }
+      return undefined;
+    })
+    .filter((n): n is number => n !== undefined);
+  return nums.length > 0 ? nums : [1, 2, 3, 4, 5];
+};
+
 const getFilteredAndNormalizedYears = (rawYears: AcademicYear[], selectedState: string) => {
     const cleanState = (selectedState || 'VIC').toUpperCase();
     
@@ -91,7 +107,6 @@ const getInstanceOverrides = (instance: any) => {
         ...rems.map((d: string) => ({ instance_id: instance.id, override_date: d, action_type: 'remove' }))
     ];
 };
-// ---------------------------------------------
 
 export const Dashboard = () => {
   const [loading, setLoading] = useState(true);
@@ -99,16 +114,18 @@ export const Dashboard = () => {
   const [userRole, setUserRole] = useState<'admin' | 'teacher'>('teacher');
   const [userEmail, setUserEmail] = useState<string>('');
   const [allEvents, setAllEvents] = useState<any[]>([]);
+  const [selectedYear, setSelectedYear] = useState<string>('all');
+  const [availableYears, setAvailableYears] = useState<number[]>([]);
   
   const [isMobile, setIsMobile] = useState(Capacitor.isNativePlatform() || window.innerWidth < 768);
 
   const [stats, setStats] = useState({ activeCohorts: 0, totalTeachers: 0, totalUnitsRequired: 0, assignedUnits: 0, allocationPercentage: 0, staffUtilization: 0 });
-  const [trainerWorkload, setTrainerWorkload] = useState<any[]>([]);
+  const [teachersList, setTeachersList] = useState<Teacher[]>([]);
+  const [allGeneratedEvents, setAllGeneratedEvents] = useState<any[]>([]);
   const [alerts, setAlerts] = useState<{ id: string, type: 'error' | 'warning', message: string }[]>([]);
 
   // --- TEACHER SPECIFIC STATE ---
   const [myProfile, setMyProfile] = useState<any>(null);
-  const [myQualifications, setMyQualifications] = useState<string[]>([]);
   const [blackoutDates, setBlackoutDates] = useState<any[]>([]);
   const [isAddingLeave, setIsAddingLeave] = useState(false);
   const [newLeaveStart, setNewLeaveStart] = useState('');
@@ -187,13 +204,12 @@ export const Dashboard = () => {
       }
 
       const activeInstances = instances.filter(i => i.status !== 'completed' && i.status !== 'archived');
-      const currentYear = new Date().getFullYear(); 
-      const teacherHoursMap: Record<string, number> = {};
       const tSchedules: Record<string, any[]> = {};
       const newAlerts: { id: string, type: 'error' | 'warning', message: string }[] = [];
       const generatedEvents: any[] = [];
+      const eventYearsSet = new Set<number>();
 
-      teachers.forEach(t => { teacherHoursMap[t.id] = 0; tSchedules[t.id] = []; });
+      teachers.forEach(t => { tSchedules[t.id] = []; });
 
       activeInstances.forEach(instance => {
         const template = templates.find(t => t.id === instance.template_id);
@@ -211,13 +227,16 @@ export const Dashboard = () => {
                 }
             }
 
-            // APPLIED FIX: Safe Year Normalization and Secure Override Extraction
             const instanceAcademicYears = getFilteredAndNormalizedYears(rawAcademicYears, (instance as any).state || 'VIC');
             const safeOverrides = getInstanceOverrides(instance);
+            const normalizedInstance = {
+                ...instance,
+                allowed_days: normalizeDayNumbers(instance.allowed_days)
+            };
             
-            const events = generateAllEventsForInstance(instance as any, instanceAcademicYears, template as any, subjects, teachers, safeOverrides);
+            const events = generateAllEventsForInstance(normalizedInstance as any, instanceAcademicYears, template as any, subjects, teachers, safeOverrides);
 
-            // Flexible Overlap Detection (checks actual time clashes, allowing morning + afternoon classes)
+            // Flexible Overlap Detection (checks actual time clashes)
             if ((instance as any).scheduling_mode === 'flexible') {
                 const sorted = [...events].sort((a, b) => a.start.getTime() - b.start.getTime());
                 const overlapFound = sorted.some(
@@ -236,15 +255,17 @@ export const Dashboard = () => {
                 const allocation = allocations.find((a: any) => a.instance_id === instance.id && a.subject_id === event.subjectId);
                 if (allocation && allocation.teacher_id) {
                     const eventDate = typeof event.start === 'string' ? new Date(event.start) : event.start;
-                    if (eventDate.getFullYear() === currentYear) {
-                        if (teacherHoursMap[allocation.teacher_id] !== undefined) teacherHoursMap[allocation.teacher_id] += (event.hours || event.baseHours || 0);
-                    }
+                    eventYearsSet.add(eventDate.getFullYear());
                     if (tSchedules[allocation.teacher_id]) tSchedules[allocation.teacher_id].push({ ...event, instanceName: instance.name });
                     generatedEvents.push({ ...event, teacher_id: allocation.teacher_id, instanceName: instance.name });
                 }
             });
         }
       });
+
+      setTeachersList(teachers);
+      setAllGeneratedEvents(generatedEvents);
+      setAvailableYears(Array.from(eventYearsSet).sort());
 
       if (user) {
         const currentTeacher = teachers.find(t => t.user_id === user.id);
@@ -254,25 +275,9 @@ export const Dashboard = () => {
           if (role === 'teacher') {
             setMyProfile(currentTeacher);
             setBlackoutDates(currentTeacher.blackout_dates || []);
-            if (currentTeacher.competencies) {
-              const quals = subjects.filter(s => currentTeacher.competencies.includes(s.id)).map(s => s.name);
-              setMyQualifications(quals);
-            }
           }
         }
       }
-
-      let workload = teachers.map(teacher => {
-        const allocatedHours = Math.round(teacherHoursMap[teacher.id] || 0);
-        const maxHours = teacher.max_hours || 800; 
-        const capacityMetric = maxHours > 0 ? (allocatedHours / maxHours) * 100 : 0;
-        if (allocatedHours > maxHours) newAlerts.push({ id: `over-${teacher.id}`, type: 'error', message: `${teacher.name} is over-allocated (${allocatedHours} / ${maxHours} hrs).` });
-        return { ...teacher, allocatedHours, maxHours, capacityMetric };
-      });
-
-      workload.sort((a, b) => b.capacityMetric - a.capacityMetric);
-      if (role === 'teacher' && user) workload = workload.filter(w => w.user_id === user.id);
-      setTrainerWorkload(workload);
 
       // ALERT: Trainer Double Bookings
       Object.keys(tSchedules).forEach(tId => {
@@ -299,7 +304,14 @@ export const Dashboard = () => {
       });
       const uniqueTeachersAllocated = new Set(allocations.map((a: any) => a.teacher_id)).size;
 
-      setStats({ activeCohorts: activeInstances.length, totalTeachers: teachers.length, totalUnitsRequired, assignedUnits, allocationPercentage: totalUnitsRequired > 0 ? Math.round((assignedUnits / totalUnitsRequired) * 100) : 0, staffUtilization: teachers.length > 0 ? Math.round((uniqueTeachersAllocated / teachers.length) * 100) : 0 });
+      setStats({
+        activeCohorts: activeInstances.length,
+        totalTeachers: teachers.length,
+        totalUnitsRequired,
+        assignedUnits,
+        allocationPercentage: totalUnitsRequired > 0 ? Math.round((assignedUnits / totalUnitsRequired) * 100) : 0,
+        staffUtilization: teachers.length > 0 ? Math.round((uniqueTeachersAllocated / teachers.length) * 100) : 0
+      });
 
     } catch (err: any) {
       console.error("Dashboard load failed:", err);
@@ -308,6 +320,30 @@ export const Dashboard = () => {
       setLoading(false);
     }
   };
+
+  // Compute Trainer Workload dynamically based on selectedYear ("all" or specific year)
+  const trainerWorkload = useMemo(() => {
+    const hoursMap: Record<string, number> = {};
+    teachersList.forEach(t => { hoursMap[t.id] = 0; });
+
+    allGeneratedEvents.forEach(ev => {
+      const evDate = typeof ev.start === 'string' ? new Date(ev.start) : ev.start;
+      if (selectedYear === 'all' || String(evDate.getFullYear()) === selectedYear) {
+        if (hoursMap[ev.teacher_id] !== undefined) {
+          hoursMap[ev.teacher_id] += (ev.hours || ev.baseHours || 0);
+        }
+      }
+    });
+
+    return teachersList
+      .map(teacher => {
+        const allocatedHours = Math.round(hoursMap[teacher.id] || 0);
+        const maxHours = teacher.max_hours || 800;
+        const capacityMetric = maxHours > 0 ? (allocatedHours / maxHours) * 100 : 0;
+        return { ...teacher, allocatedHours, maxHours, capacityMetric };
+      })
+      .sort((a, b) => b.capacityMetric - a.capacityMetric);
+  }, [teachersList, allGeneratedEvents, selectedYear]);
 
   // --- LEAVE MANAGEMENT FUNCTIONS ---
   const handleSaveLeave = async () => {
@@ -498,6 +534,11 @@ export const Dashboard = () => {
   // ============================================================================
   // DESKTOP VIEW: ADMIN OVERVIEW
   // ============================================================================
+  const displayAllocPct =
+    stats.assignedUnits > 0 && stats.allocationPercentage === 0
+      ? '<1%'
+      : `${stats.allocationPercentage}%`;
+
   return (
     <div className="p-8 space-y-8 h-full overflow-y-auto">
       <div>
@@ -513,10 +554,10 @@ export const Dashboard = () => {
           </div>
           <div>
             <h3 className="text-slate-500 text-xs font-bold uppercase tracking-wider">Total Allocation</h3>
-            <div className="text-3xl font-bold text-slate-800 mt-1">{stats.allocationPercentage}%</div>
+            <div className="text-3xl font-bold text-slate-800 mt-1">{displayAllocPct}</div>
             <div className="text-slate-400 text-sm mt-1">{stats.assignedUnits} / {stats.totalUnitsRequired} units assigned</div>
             <div className="w-full bg-slate-100 h-2 rounded-full mt-3 overflow-hidden">
-                <div className="bg-blue-600 h-full rounded-full transition-all duration-500" style={{ width: `${stats.allocationPercentage}%` }}></div>
+                <div className="bg-blue-600 h-full rounded-full transition-all duration-500" style={{ width: `${Math.max(stats.allocationPercentage, stats.assignedUnits > 0 ? 2 : 0)}%` }}></div>
             </div>
           </div>
         </div>
@@ -582,6 +623,16 @@ export const Dashboard = () => {
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col h-[320px]">
             <div className="flex justify-between items-center mb-6">
                 <h3 className="font-bold text-slate-800">Trainer Workload</h3>
+                <select
+                  value={selectedYear}
+                  onChange={(e) => setSelectedYear(e.target.value)}
+                  className="text-xs font-bold text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 outline-none focus:ring-2 focus:ring-blue-500"
+                >
+                  <option value="all">All Active Years</option>
+                  {availableYears.map((yr) => (
+                    <option key={yr} value={String(yr)}>{yr}</option>
+                  ))}
+                </select>
             </div>
             <div className="flex-1 overflow-y-auto pr-2 space-y-4 custom-scrollbar">
                 {trainerWorkload.length === 0 ? <div className="text-center text-slate-400 py-8">No active workload data.</div> : (
