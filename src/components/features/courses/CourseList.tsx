@@ -11,30 +11,30 @@ import { ScheduleCourseForm } from './ScheduleCourseForm';
 import { CourseAllocation } from './CourseAllocation';
 import { CourseForm } from './CourseForm';
 
+const DAY_NAME_TO_NUM: Record<string, number> = {
+  sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6
+};
+
+const normalizeDayNumbers = (days: any): number[] => {
+  if (!Array.isArray(days)) return [1, 2, 3, 4, 5];
+  const nums = days
+    .map((d) => {
+      if (typeof d === 'number' && d >= 0 && d <= 6) return d;
+      if (typeof d === 'string') {
+        if (/^[0-6]$/.test(d.trim())) return Number(d.trim());
+        return DAY_NAME_TO_NUM[d.trim().toLowerCase().slice(0, 3)];
+      }
+      return undefined;
+    })
+    .filter((n): n is number => n !== undefined);
+  return nums.length > 0 ? nums : [1, 2, 3, 4, 5];
+};
+
 const getLocalIsoString = (date: Date) => {
     const y = date.getFullYear();
     const m = String(date.getMonth() + 1).padStart(2, '0');
     const d = String(date.getDate()).padStart(2, '0');
     return `${y}-${m}-${d}`;
-};
-
-const applyLocalTimeFix = (events: any[], instance: any) => {
-    return events.map(ev => {
-        const originalDate = new Date(ev.start);
-        const year = originalDate.getFullYear();
-        const month = originalDate.getMonth();
-        const day = originalDate.getDate();
-
-        const [startH, startM] = (instance.start_time || "09:00").split(':').map(Number);
-        const fixedStart = new Date(year, month, day, startH, startM);
-
-        const duration = instance.hours_per_day || 7;
-        const fixedEnd = new Date(fixedStart);
-        fixedEnd.setHours(fixedStart.getHours() + Math.floor(duration));
-        fixedEnd.setMinutes(fixedStart.getMinutes() + ((duration % 1) * 60));
-
-        return { ...ev, start: fixedStart, end: fixedEnd };
-    });
 };
 
 const getFilteredAndNormalizedYears = (rawYears: AcademicYear[], selectedState: string) => {
@@ -82,7 +82,6 @@ const getFilteredAndNormalizedYears = (rawYears: AcademicYear[], selectedState: 
     });
 };
 
-// THE FIX: Securely parse the JSON column so Supabase can't break it by returning text
 const getSubjectRules = (instance: any) => {
     let rules = instance.subject_rules;
     if (typeof rules === 'string') {
@@ -135,14 +134,13 @@ export const CourseList = () => {
       setLoading(true);
       const { data: { user } } = await supabase.auth.getUser();
 
-      const [iRes, tRes, aRes, teachRes, subRes, yearRes, settingsRes] = await Promise.all([
+      const [iRes, tRes, aRes, teachRes, subRes, yearRes] = await Promise.all([
         ApiService.getCourseInstances(),
         ApiService.getAll<Course>('course_templates'),
         ApiService.getAllocationsGlobal(),
         supabase.from('teachers').select('*'), 
         ApiService.getSubjects(),
-        ApiService.getAll<AcademicYear>('academic_years'),
-        ApiService.getSettings().catch(() => null)
+        ApiService.getAll<AcademicYear>('academic_years')
       ]);
 
       setRawAcademicYears(yearRes || []);
@@ -161,7 +159,7 @@ export const CourseList = () => {
                   .from('user_profiles')
                   .select('organization_id, role')
                   .eq('id', user.id)
-                  .single();
+                  .maybeSingle();
                   
               if (profile) {
                   myOrgId = profile.organization_id;
@@ -247,9 +245,10 @@ export const CourseList = () => {
               if (!template) return;
 
               const instanceAcademicYears = getFilteredAndNormalizedYears(rawAcademicYears, (instance as any).state);
+              const normalizedInstance = { ...instance, allowed_days: normalizeDayNumbers(instance.allowed_days) };
               
               let events = generateAllEventsForInstance(
-                  instance as any, 
+                  normalizedInstance as any, 
                   instanceAcademicYears, 
                   template, 
                   subjects, 
@@ -302,8 +301,8 @@ export const CourseList = () => {
             if (!temp) return;
             
             const instanceAcademicYears = getFilteredAndNormalizedYears(rawAcademicYears, (inst as any).state);
-            let evs = generateAllEventsForInstance(inst as any, instanceAcademicYears, temp, subjects, teachers, getInstanceOverrides(inst));
-            evs = applyLocalTimeFix(evs, inst);
+            const normalizedInst = { ...inst, allowed_days: normalizeDayNumbers(inst.allowed_days) };
+            const evs = generateAllEventsForInstance(normalizedInst as any, instanceAcademicYears, temp, subjects, teachers, getInstanceOverrides(inst));
 
             allGlobalEvents.push(...evs.map(e => ({ ...e, instanceId: inst.id })));
         });
@@ -335,7 +334,7 @@ export const CourseList = () => {
             
             const rawSeq = (template as any).sequenced_subjects || [];
             const requiredIds = rawSeq.map((item: any) => typeof item === 'string' ? item : item.id).filter(Boolean);
-            const missingIds = requiredIds.filter(id => !localAllocations.find(a => a.instance_id === instance.id && a.subject_id === id));
+            const missingIds = requiredIds.filter((id: string) => !localAllocations.find(a => a.instance_id === instance.id && a.subject_id === id));
             
             if (missingIds.length === 0) continue;
 
@@ -363,7 +362,7 @@ export const CourseList = () => {
                     if (teacherLoad + subHours > (teacher.max_hours || 800)) continue;
 
                     let isAvailable = true;
-                    const daysToCheck = requiredDays.size > 0 ? Array.from(requiredDays) : (instance.allowed_days || [1, 2, 3, 4, 5]);
+                    const daysToCheck = requiredDays.size > 0 ? Array.from(requiredDays) : normalizeDayNumbers(instance.allowed_days);
                     
                     for (const day of daysToCheck) {
                         if (day === 0) continue; 
@@ -420,9 +419,9 @@ export const CourseList = () => {
       if (!template) return;
       
       const instanceAcademicYears = getFilteredAndNormalizedYears(rawAcademicYears, (instance as any).state);
+      const normalizedInstance = { ...instance, allowed_days: normalizeDayNumbers(instance.allowed_days) };
 
-      let events = generateAllEventsForInstance(instance as any, instanceAcademicYears, template, subjects, teachers, getInstanceOverrides(instance));
-      events = applyLocalTimeFix(events, instance);
+      const events = generateAllEventsForInstance(normalizedInstance as any, instanceAcademicYears, template, subjects, teachers, getInstanceOverrides(instance));
 
       if (events.length === 0) {
           alert("No schedule dates generated. Please edit the cohort and verify settings.");
@@ -458,7 +457,7 @@ export const CourseList = () => {
       const rules = getSubjectRules(instance);
       const exDates = Array.isArray(rules._excluded_dates) ? rules._excluded_dates : (Array.isArray((instance as any).excluded_dates) ? (instance as any).excluded_dates : []);
       
-      exDates.forEach(dStr => {
+      exDates.forEach((dStr: string) => {
           const dDate = new Date(dStr);
           dDate.setHours(12,0,0,0);
           if (dDate.getTime() >= firstDate.getTime() && dDate.getTime() <= lastDate.getTime()) {
@@ -484,7 +483,7 @@ export const CourseList = () => {
       }
 
       let classCounterPrint = 1;
-      const locationName = rules._location_name || '';
+      const locationName = rules._location_name || rules._default_venue || '';
       
       const tableRowsHtml = fullTimeline.map(item => {
           if (item.type === 'term_marker') {
@@ -502,7 +501,9 @@ export const CourseList = () => {
           const alloc = allocations.find(a => a.instance_id === instance.id && a.subject_id === item.subjectId);
           const teacher = teachers.find(t => t.id === alloc?.teacher_id);
           const dateStr = item.start.toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
-          const timeStr = item.start.toLocaleTimeString('en-AU', { hour: '2-digit', minute:'2-digit' });
+          const startTimeStr = item.start.toLocaleTimeString('en-AU', { hour: '2-digit', minute:'2-digit' });
+          const endTimeStr = item.end.toLocaleTimeString('en-AU', { hour: '2-digit', minute:'2-digit' });
+          const timeStr = `${startTimeStr} - ${endTimeStr}`;
           const teacherName = teacher?.name || '<span style="color:#94a3b8;font-style:italic;">Unassigned</span>';
 
           return `<tr>
@@ -564,7 +565,7 @@ export const CourseList = () => {
                   <thead>
                     <tr>
                       <th style="width: 50px; text-align: center;">#</th>
-                      <th style="width: 160px;">Date & Time</th>
+                      <th style="width: 190px;">Date & Time</th>
                       <th>Unit / Cluster</th>
                       <th style="width: 200px;">Trainer</th>
                     </tr>
@@ -630,8 +631,9 @@ export const CourseList = () => {
     let endDateStr = '';
     
     const instanceAcademicYears = getFilteredAndNormalizedYears(rawAcademicYears, (instance as any).state);
+    const normalizedInstance = { ...instance, allowed_days: normalizeDayNumbers(instance.allowed_days) };
     let events = generateAllEventsForInstance(
-        instance as any, 
+        normalizedInstance as any, 
         instanceAcademicYears, 
         template, 
         subjects, 
@@ -643,16 +645,11 @@ export const CourseList = () => {
         events.sort((a,b) => a.start.getTime() - b.start.getTime());
         endDateStr = events[events.length - 1].start.toLocaleDateString('en-CA');
 
+        // True time-overlap check (allows morning + afternoon classes on the same day)
         if ((instance as any).scheduling_mode === 'flexible') {
-            const dateCounts: Record<string, number> = {};
-            for(const ev of events) {
-                const dateStr = ev.start.toLocaleDateString('en-CA');
-                dateCounts[dateStr] = (dateCounts[dateStr] || 0) + 1;
-                if (dateCounts[dateStr] > 1) {
-                    hasClash = true;
-                    break;
-                }
-            }
+            hasClash = events.some(
+                (ev, idx) => idx < events.length - 1 && events[idx + 1].start.getTime() < ev.end.getTime()
+            );
         }
     }
 
@@ -765,7 +762,7 @@ export const CourseList = () => {
 
                         {stats.hasClash && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-orange-50 text-orange-700 text-[10px] font-bold border border-orange-200">
-                                <AlertTriangle size={10}/> Multiple Subjects on Same Day
+                                <AlertTriangle size={10}/> Time Clash Detected
                             </span>
                         )}
 
@@ -785,7 +782,7 @@ export const CourseList = () => {
                           {(instance as any).delivery_mode || 'Blended'}
                           {(() => {
                               const r = getSubjectRules(instance);
-                              const loc = r._location_name || '';
+                              const loc = r._location_name || r._default_venue || '';
                               return loc ? <span>&bull; {loc}</span> : null;
                           })()}
                       </div>

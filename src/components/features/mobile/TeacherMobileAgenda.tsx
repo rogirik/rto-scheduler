@@ -5,7 +5,7 @@ import { supabase } from '../../../services/supabase';
 // Detail View Import
 import { MobileClassDetailView } from './MobileClassDetailView';
 
-export const TeacherMobileAgenda = ({ events = [] }) => {
+export const TeacherMobileAgenda = ({ events = [] }: { events?: any[] }) => {
   const [activeTab, setActiveTab] = useState<'agenda' | 'profile'>('agenda');
   const [selectedEvent, setSelectedEvent] = useState<any | null>(null);
   
@@ -30,7 +30,7 @@ export const TeacherMobileAgenda = ({ events = [] }) => {
         .from('teachers')
         .select('*')
         .eq('user_id', user.id)
-        .single();
+        .maybeSingle();
 
       if (teacher) {
         setTeacherProfile(teacher);
@@ -40,7 +40,7 @@ export const TeacherMobileAgenda = ({ events = [] }) => {
           const { data: subjectNames, error } = await supabase
             .from('subjects')
             .select('name')
-            .in('id', teacher.competencies); // Matches any ID in the array
+            .in('id', teacher.competencies);
 
           if (!error && subjectNames) {
             setQualifications(subjectNames.map(s => s.name).filter(Boolean));
@@ -48,7 +48,6 @@ export const TeacherMobileAgenda = ({ events = [] }) => {
             setQualifications([]);
           }
         } else {
-          // If the array is empty or null
           setQualifications([]);
         }
       }
@@ -89,8 +88,14 @@ export const TeacherMobileAgenda = ({ events = [] }) => {
               </div>
             ) : (
               sortedEvents.map((event, idx) => {
-                const dateObj = new Date(event.start);
-                const isToday = new Date().toDateString() === dateObj.toDateString();
+                const startObj = new Date(event.start);
+                const endObj = event.end ? new Date(event.end) : null;
+                const isToday = new Date().toDateString() === startObj.toDateString();
+
+                const startTimeStr = startObj.toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit' });
+                const endTimeStr = endObj ? endObj.toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit' }) : '';
+                const timeRange = endTimeStr ? `${startTimeStr} – ${endTimeStr}` : `${startTimeStr} Start`;
+                const locationLabel = event.location || (event.deliveryMode === 'Online' ? 'Online' : 'On Campus');
 
                 return (
                   <div 
@@ -100,7 +105,7 @@ export const TeacherMobileAgenda = ({ events = [] }) => {
                   >
                     <div className="flex justify-between items-start mb-3">
                       <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${isToday ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-500'}`}>
-                        {dateObj.toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' })}
+                        {startObj.toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' })}
                       </span>
                       <button className="text-blue-500 flex items-center gap-1 text-xs font-bold bg-blue-50 px-2 py-1 rounded-lg">
                         Details <ChevronRight size={14} />
@@ -110,16 +115,16 @@ export const TeacherMobileAgenda = ({ events = [] }) => {
                     <h3 className="text-lg font-extrabold text-slate-800 leading-tight mb-1">
                       {event.summary}
                     </h3>
-                    <p className="text-sm font-medium text-slate-500 mb-4">{event.instanceName}</p>
+                    <p className="text-sm font-medium text-slate-500 mb-4">{event.instanceName || event.courseName}</p>
 
                     <div className="flex flex-wrap gap-4 pt-4 border-t border-slate-50">
                       <div className="flex items-center gap-2 text-slate-600 text-xs font-bold">
                         <Clock size={14} className="text-blue-500" />
-                        <span>{dateObj.toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit' })} Start</span>
+                        <span>{timeRange}</span>
                       </div>
                       <div className="flex items-center gap-2 text-slate-600 text-xs font-bold">
                         <MapPin size={14} className="text-blue-500" />
-                        <span>Room 102</span>
+                        <span>{locationLabel}</span>
                       </div>
                     </div>
                   </div>
