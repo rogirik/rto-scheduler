@@ -17,7 +17,9 @@ import {
   Flag,
   Download,
   MapPin,
-  Clock
+  Clock,
+  UserX,
+  CheckCircle2
 } from 'lucide-react';
 import type { CourseInstance, Course, Subject, AcademicYear } from '../../../services/api';
 
@@ -110,6 +112,7 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
   const [templates, setTemplates] = useState<Course[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [rawAcademicYears, setRawAcademicYears] = useState<AcademicYear[]>([]);
+  const [allocatedSubjectIds, setAllocatedSubjectIds] = useState<Set<string>>(new Set());
   const [generatedEvents, setGeneratedEvents] = useState<any[]>([]);
 
   const [formData, setFormData] = useState({
@@ -132,15 +135,27 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
 
   useEffect(() => {
     const fetchDependencies = async () => {
-      const [tRes, sRes, yRes, settingsRes] = await Promise.all([
+      const [tRes, sRes, yRes, settingsRes, allocRes] = await Promise.all([
         ApiService.getAll<Course>('course_templates'),
         ApiService.getSubjects(),
         ApiService.getAll<AcademicYear>('academic_years'),
-        ApiService.getSettings().catch(() => null)
+        ApiService.getSettings().catch(() => null),
+        ApiService.getAllocationsGlobal().catch(() => [])
       ]);
       setTemplates(tRes || []);
       setSubjects(sRes || []);
       setRawAcademicYears(yRes || []);
+
+      if (initialData?.id) {
+        const assignedIds = new Set<string>(
+          (allocRes || [])
+            .filter((a: any) => a.instance_id === initialData.id && a.teacher_id)
+            .map((a: any) => a.subject_id)
+        );
+        setAllocatedSubjectIds(assignedIds);
+      } else {
+        setAllocatedSubjectIds(new Set());
+      }
 
       if (initialData) {
         let rules = (initialData as any).subject_rules || {};
@@ -333,7 +348,6 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
       const currentRule = prev.subject_rules[subjectId] || {};
       const updatedRule = { ...currentRule, [field]: value };
 
-      // Clean up empty overrides so scheduler falls back to cohort defaults
       if (value === '' || value === undefined || value === null || Number.isNaN(value)) {
         delete updatedRule[field];
       }
@@ -469,6 +483,11 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
     })
     .filter(Boolean);
 
+  // Unallocated units for this cohort
+  const unallocatedSubjects = initialData
+    ? resolvedSubjects.filter((sub: any) => !allocatedSubjectIds.has(sub.id))
+    : [];
+
   const sessionsRequired = Math.ceil(totalHours / (formData.hours_per_day || 6));
   let estimatedCompletion = '';
   if (generatedEvents.length > 0) {
@@ -492,6 +511,13 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
 
   const hasOverlaps = overlappingEventIds.size > 0;
 
+  // Count total sessions per unit so we can display "#1/5"
+  const unitTotalSessions: Record<string, number> = {};
+  generatedEvents.forEach((ev) => {
+    const key = ev.subjectId || ev.summary;
+    unitTotalSessions[key] = (unitTotalSessions[key] || 0) + 1;
+  });
+
   const handleDownloadSchedulePDF = () => {
     if (timeline.length === 0) return alert('Please generate a schedule first.');
 
@@ -499,6 +525,7 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
     if (!printWin) return;
 
     let classCounterPrint = 1;
+    const unitPrintCounter: Record<string, number> = {};
     const templateName = selectedTemplate?.name || 'Course Schedule';
 
     const rowsHtml = timeline
@@ -520,7 +547,12 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
         }
 
         const cNum = classCounterPrint++;
+        const uKey = item.subjectId || item.summary;
+        unitPrintCounter[uKey] = (unitPrintCounter[uKey] || 0) + 1;
+        const uInst = unitPrintCounter[uKey];
+        const uTotal = unitTotalSessions[uKey] || uInst;
         const timeStr = `${formatTimeHHMM(item.start)} - ${formatTimeHHMM(item.end)}`;
+
         return `<tr>
                   <td style="text-align: center; font-weight: bold; color: #64748b;">${cNum}</td>
                   <td><strong>${item.start.toLocaleDateString('en-AU', {
@@ -529,7 +561,7 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
                     month: 'short',
                     year: 'numeric'
                   })}</strong><br/><span style="font-size:12px;color:#64748b">${timeStr} (${item.hours} hrs)</span></td>
-                  <td colspan="2"><strong>${item.summary}</strong></td>
+                  <td colspan="2"><span class="unit-badge">#${uInst}/${uTotal}</span> <strong>${item.summary}</strong></td>
                 </tr>`;
       })
       .join('');
@@ -547,6 +579,7 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
             td { padding: 8px 12px; border-bottom: 1px solid #e2e8f0; }
             tr.term-row td { background: #1e293b; color: white; font-weight: bold; text-transform: uppercase; font-size: 11px; padding: 6px 12px; }
             tr.holiday-row td { background: #fef3c7; color: #92400e; font-weight: 600; }
+            .unit-badge { display: inline-block; background: #f3e8ff; color: #7e22ce; font-weight: bold; font-size: 10px; padding: 2px 6px; border-radius: 4px; margin-right: 6px; }
           </style>
         </head>
         <body>
@@ -579,6 +612,7 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
   };
 
   let classCounter = 1;
+  const unitSessionCounter: Record<string, number> = {};
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
@@ -796,16 +830,24 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
                         <div className="space-y-2 max-h-[220px] overflow-y-auto pr-2 custom-scrollbar">
                           {resolvedSubjects.map((sub: any) => {
                             const rule = formData.subject_rules[sub.id] || {};
+                            const isUnallocated = initialData && !allocatedSubjectIds.has(sub.id);
                             return (
                               <div
                                 key={sub.id}
                                 className="bg-white border border-blue-100 p-2.5 rounded-lg flex items-center justify-between gap-3"
                               >
-                                <div
-                                  className="font-bold text-slate-700 text-xs flex-1 line-clamp-1"
-                                  title={sub.name}
-                                >
-                                  {sub.code || sub.name}
+                                <div className="flex items-center gap-2 flex-1 min-w-0">
+                                  <div
+                                    className="font-bold text-slate-700 text-xs truncate"
+                                    title={sub.name}
+                                  >
+                                    {sub.code || sub.name}
+                                  </div>
+                                  {isUnallocated && (
+                                    <span className="shrink-0 text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 border border-amber-200">
+                                      Unallocated
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="flex items-center gap-2 shrink-0">
                                   <div className="w-28">
@@ -864,16 +906,24 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
                             start_date: formData.start_date,
                             allowed_days: formData.allowed_days
                           };
+                          const isUnallocated = initialData && !allocatedSubjectIds.has(sub.id);
                           return (
                             <div
                               key={sub.id}
                               className="bg-white border border-purple-100 p-3 rounded-lg shadow-sm hover:border-purple-300 transition-colors space-y-3"
                             >
-                              <div
-                                className="font-bold text-slate-800 text-sm line-clamp-1"
-                                title={sub.name}
-                              >
-                                {sub.code || sub.name}
+                              <div className="flex items-center justify-between gap-2">
+                                <div
+                                  className="font-bold text-slate-800 text-sm truncate"
+                                  title={sub.name}
+                                >
+                                  {sub.code || sub.name}
+                                </div>
+                                {isUnallocated && (
+                                  <span className="shrink-0 text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 border border-amber-200 flex items-center gap-1">
+                                    <UserX size={10} /> Unallocated
+                                  </span>
+                                )}
                               </div>
                               <div className="grid grid-cols-12 gap-2 items-end">
                                 <div className="col-span-4">
@@ -970,9 +1020,16 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
 
           <div className="flex-1 bg-slate-50 flex flex-col min-w-[350px] relative border-l border-slate-200">
             <div className="p-4 border-b border-slate-200 flex justify-between items-center bg-white shadow-sm z-10">
-              <h3 className="font-bold text-slate-800 flex items-center gap-2">
-                <CalIcon size={18} className="text-blue-600" /> Class Schedule
-              </h3>
+              <div className="flex items-center gap-2">
+                <h3 className="font-bold text-slate-800 flex items-center gap-2">
+                  <CalIcon size={18} className="text-blue-600" /> Class Schedule
+                </h3>
+                {initialData && resolvedSubjects.length > 0 && unallocatedSubjects.length === 0 && (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-1">
+                    <CheckCircle2 size={11} /> All Allocated
+                  </span>
+                )}
+              </div>
               <div className="flex items-center gap-2">
                 {calculating && <Loader2 size={16} className="animate-spin text-blue-500" />}
                 <button
@@ -985,6 +1042,27 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
                 </button>
               </div>
             </div>
+
+            {/* Unallocated Units Summary Box */}
+            {initialData && unallocatedSubjects.length > 0 && (
+              <div className="mx-4 mt-4 p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 shadow-sm">
+                <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-800">
+                  <UserX size={14} className="text-amber-600 shrink-0" />
+                  {unallocatedSubjects.length} of {resolvedSubjects.length} Units Unallocated
+                </div>
+                <div className="flex flex-wrap gap-1.5 mt-2 max-h-20 overflow-y-auto custom-scrollbar">
+                  {unallocatedSubjects.map((sub: any) => (
+                    <span
+                      key={sub.id}
+                      title={sub.name}
+                      className="text-[10px] font-bold bg-white text-amber-800 border border-amber-200 px-2 py-0.5 rounded-md truncate max-w-[180px]"
+                    >
+                      {sub.code || sub.name.split(' ')[0]}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {hasOverlaps && (
               <div className="mx-4 mt-4 p-3 bg-orange-50 border border-orange-200 rounded-lg flex items-start gap-2 text-orange-800 text-sm shadow-sm animate-in slide-in-from-top-2">
@@ -1057,6 +1135,10 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
 
                   const isOverlap = overlappingEventIds.has(item.id);
                   const currentClassNum = classCounter++;
+                  const unitKey = item.subjectId || item.summary;
+                  unitSessionCounter[unitKey] = (unitSessionCounter[unitKey] || 0) + 1;
+                  const unitInstanceNum = unitSessionCounter[unitKey];
+                  const unitTotal = unitTotalSessions[unitKey] || unitInstanceNum;
 
                   return (
                     <div
@@ -1067,11 +1149,11 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
                           : 'bg-white border-slate-200 hover:border-red-200'
                       }`}
                     >
-                      <div className="flex items-center gap-4 flex-1">
-                        <div className="text-xs font-bold text-slate-300 w-6">
+                      <div className="flex items-center gap-4 flex-1 min-w-0">
+                        <div className="text-xs font-bold text-slate-300 w-6 shrink-0">
                           {currentClassNum}
                         </div>
-                        <div>
+                        <div className="min-w-0 flex-1">
                           <div
                             className={`font-bold text-sm ${
                               isOverlap ? 'text-orange-800' : 'text-slate-700'
@@ -1094,19 +1176,31 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
                               />
                             )}
                           </div>
-                          <div
-                            className={`text-[10px] font-bold mt-0.5 line-clamp-1 ${
-                              isOverlap ? 'text-orange-600' : 'text-purple-600'
-                            }`}
-                          >
-                            {item.summary}
+                          <div className="flex items-center gap-2 mt-0.5">
+                            <span
+                              className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                isOverlap
+                                  ? 'bg-orange-100 text-orange-700'
+                                  : 'bg-purple-100 text-purple-700'
+                              }`}
+                            >
+                              #{unitInstanceNum}/{unitTotal}
+                            </span>
+                            <div
+                              className={`text-[10px] font-bold truncate ${
+                                isOverlap ? 'text-orange-600' : 'text-purple-600'
+                              }`}
+                              title={item.summary}
+                            >
+                              {item.summary}
+                            </div>
                           </div>
                         </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => handleSkipDateFromList(item.start)}
-                        className="text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity p-1"
+                        className="text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity p-1 shrink-0"
                         title="Skip this date"
                       >
                         <Trash2 size={16} />
