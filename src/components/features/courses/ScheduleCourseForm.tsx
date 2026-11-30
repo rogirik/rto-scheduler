@@ -18,7 +18,6 @@ import {
   Download,
   MapPin,
   Clock,
-  UserX,
   CheckCircle2
 } from 'lucide-react';
 import type { CourseInstance, Course, Subject, AcademicYear } from '../../../services/api';
@@ -112,7 +111,6 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
   const [templates, setTemplates] = useState<Course[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [rawAcademicYears, setRawAcademicYears] = useState<AcademicYear[]>([]);
-  const [allocatedSubjectIds, setAllocatedSubjectIds] = useState<Set<string>>(new Set());
   const [generatedEvents, setGeneratedEvents] = useState<any[]>([]);
 
   const [formData, setFormData] = useState({
@@ -135,27 +133,15 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
 
   useEffect(() => {
     const fetchDependencies = async () => {
-      const [tRes, sRes, yRes, settingsRes, allocRes] = await Promise.all([
+      const [tRes, sRes, yRes, settingsRes] = await Promise.all([
         ApiService.getAll<Course>('course_templates'),
         ApiService.getSubjects(),
         ApiService.getAll<AcademicYear>('academic_years'),
-        ApiService.getSettings().catch(() => null),
-        ApiService.getAllocationsGlobal().catch(() => [])
+        ApiService.getSettings().catch(() => null)
       ]);
       setTemplates(tRes || []);
       setSubjects(sRes || []);
       setRawAcademicYears(yRes || []);
-
-      if (initialData?.id) {
-        const assignedIds = new Set<string>(
-          (allocRes || [])
-            .filter((a: any) => a.instance_id === initialData.id && a.teacher_id)
-            .map((a: any) => a.subject_id)
-        );
-        setAllocatedSubjectIds(assignedIds);
-      } else {
-        setAllocatedSubjectIds(new Set());
-      }
 
       if (initialData) {
         let rules = (initialData as any).subject_rules || {};
@@ -363,11 +349,10 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
   };
 
   const toggleSubjectDay = (subjectId: string, dayId: number) => {
-    const currentRule = formData.subject_rules[subjectId] || {
-      start_date: formData.start_date,
-      allowed_days: formData.allowed_days
-    };
-    const currentDays = currentRule.allowed_days || formData.allowed_days;
+    const currentRule = formData.subject_rules[subjectId] || {};
+    const currentDays: number[] = Array.isArray(currentRule.allowed_days)
+      ? currentRule.allowed_days
+      : [];
     const newDays = currentDays.includes(dayId)
       ? currentDays.filter((d: number) => d !== dayId)
       : [...currentDays, dayId].sort();
@@ -483,10 +468,14 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
     })
     .filter(Boolean);
 
-  // Unallocated units for this cohort
-  const unallocatedSubjects = initialData
-    ? resolvedSubjects.filter((sub: any) => !allocatedSubjectIds.has(sub.id))
-    : [];
+  // Units in Flexible mode that do not yet have any teaching days selected
+  const unscheduledSubjects =
+    formData.scheduling_mode === 'flexible'
+      ? resolvedSubjects.filter((sub: any) => {
+          const rule = formData.subject_rules[sub.id];
+          return !Array.isArray(rule?.allowed_days) || rule.allowed_days.length === 0;
+        })
+      : [];
 
   const sessionsRequired = Math.ceil(totalHours / (formData.hours_per_day || 6));
   let estimatedCompletion = '';
@@ -830,24 +819,16 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
                         <div className="space-y-2 max-h-[220px] overflow-y-auto pr-2 custom-scrollbar">
                           {resolvedSubjects.map((sub: any) => {
                             const rule = formData.subject_rules[sub.id] || {};
-                            const isUnallocated = initialData && !allocatedSubjectIds.has(sub.id);
                             return (
                               <div
                                 key={sub.id}
                                 className="bg-white border border-blue-100 p-2.5 rounded-lg flex items-center justify-between gap-3"
                               >
-                                <div className="flex items-center gap-2 flex-1 min-w-0">
-                                  <div
-                                    className="font-bold text-slate-700 text-xs truncate"
-                                    title={sub.name}
-                                  >
-                                    {sub.code || sub.name}
-                                  </div>
-                                  {isUnallocated && (
-                                    <span className="shrink-0 text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 border border-amber-200">
-                                      Unallocated
-                                    </span>
-                                  )}
+                                <div
+                                  className="font-bold text-slate-700 text-xs flex-1 truncate"
+                                  title={sub.name}
+                                >
+                                  {sub.code || sub.name}
                                 </div>
                                 <div className="flex items-center gap-2 shrink-0">
                                   <div className="w-28">
@@ -902,15 +883,19 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
                     ) : (
                       <div className="space-y-3 max-h-[340px] overflow-y-auto pr-2 custom-scrollbar">
                         {resolvedSubjects.map((sub: any) => {
-                          const rule = formData.subject_rules[sub.id] || {
-                            start_date: formData.start_date,
-                            allowed_days: formData.allowed_days
-                          };
-                          const isUnallocated = initialData && !allocatedSubjectIds.has(sub.id);
+                          const rule = formData.subject_rules[sub.id] || {};
+                          const selectedDays: number[] = Array.isArray(rule.allowed_days)
+                            ? rule.allowed_days
+                            : [];
+                          const hasNoDays = selectedDays.length === 0;
                           return (
                             <div
                               key={sub.id}
-                              className="bg-white border border-purple-100 p-3 rounded-lg shadow-sm hover:border-purple-300 transition-colors space-y-3"
+                              className={`bg-white border p-3 rounded-lg shadow-sm transition-colors space-y-3 ${
+                                hasNoDays
+                                  ? 'border-amber-200 hover:border-amber-300'
+                                  : 'border-purple-100 hover:border-purple-300'
+                              }`}
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <div
@@ -919,9 +904,9 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
                                 >
                                   {sub.code || sub.name}
                                 </div>
-                                {isUnallocated && (
+                                {hasNoDays && (
                                   <span className="shrink-0 text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 border border-amber-200 flex items-center gap-1">
-                                    <UserX size={10} /> Unallocated
+                                    <CalendarOff size={10} /> No Days Set
                                   </span>
                                 )}
                               </div>
@@ -984,7 +969,7 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
                                       type="button"
                                       onClick={() => toggleSubjectDay(sub.id, day.id)}
                                       className={`w-7 h-7 rounded flex items-center justify-center text-xs font-bold transition-all ${
-                                        (rule.allowed_days || formData.allowed_days).includes(day.id)
+                                        selectedDays.includes(day.id)
                                           ? 'bg-purple-600 text-white'
                                           : 'bg-slate-100 text-slate-400 hover:bg-slate-200'
                                       }`}
@@ -1024,11 +1009,13 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
                 <h3 className="font-bold text-slate-800 flex items-center gap-2">
                   <CalIcon size={18} className="text-blue-600" /> Class Schedule
                 </h3>
-                {initialData && resolvedSubjects.length > 0 && unallocatedSubjects.length === 0 && (
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-1">
-                    <CheckCircle2 size={11} /> All Allocated
-                  </span>
-                )}
+                {formData.scheduling_mode === 'flexible' &&
+                  resolvedSubjects.length > 0 &&
+                  unscheduledSubjects.length === 0 && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-1">
+                      <CheckCircle2 size={11} /> All Units Scheduled
+                    </span>
+                  )}
               </div>
               <div className="flex items-center gap-2">
                 {calculating && <Loader2 size={16} className="animate-spin text-blue-500" />}
@@ -1043,15 +1030,15 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
               </div>
             </div>
 
-            {/* Unallocated Units Summary Box */}
-            {initialData && unallocatedSubjects.length > 0 && (
+            {/* Units Missing Days Summary Box (Flexible Mode) */}
+            {formData.scheduling_mode === 'flexible' && unscheduledSubjects.length > 0 && (
               <div className="mx-4 mt-4 p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 shadow-sm">
                 <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-800">
-                  <UserX size={14} className="text-amber-600 shrink-0" />
-                  {unallocatedSubjects.length} of {resolvedSubjects.length} Units Unallocated
+                  <CalendarOff size={14} className="text-amber-600 shrink-0" />
+                  {unscheduledSubjects.length} of {resolvedSubjects.length} Units Missing Days
                 </div>
                 <div className="flex flex-wrap gap-1.5 mt-2 max-h-20 overflow-y-auto custom-scrollbar">
-                  {unallocatedSubjects.map((sub: any) => (
+                  {unscheduledSubjects.map((sub: any) => (
                     <span
                       key={sub.id}
                       title={sub.name}
