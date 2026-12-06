@@ -77,11 +77,16 @@ const getFilteredAndNormalizedYears = (rawYears: any[], targetState: string) => 
     });
 };
 
-const getInstanceOverrides = (inst: any) => {
+const getParsedRules = (inst: any) => {
   let rules = inst.subject_rules || {};
   if (typeof rules === 'string') {
     try { rules = JSON.parse(rules); } catch (e) { rules = {}; }
   }
+  return rules || {};
+};
+
+const getInstanceOverrides = (inst: any) => {
+  const rules = getParsedRules(inst);
   const adds = Array.isArray(rules._additional_dates)
     ? rules._additional_dates
     : Array.isArray(inst.additional_dates)
@@ -192,7 +197,6 @@ export const CourseAllocation = ({ instance, onClose, onUpdate }: Props) => {
       const dayMap: Record<string, Set<number>> = {};
 
       allInstances.forEach(inst => {
-          if (inst.status === 'completed' || inst.status === 'archived') return;
           const temp = allTemplates.find(t => t.id === inst.template_id);
           if (!temp) return;
 
@@ -202,6 +206,7 @@ export const CourseAllocation = ({ instance, onClose, onUpdate }: Props) => {
 
           const normalizedInst = {
             ...inst,
+            subject_rules: getParsedRules(inst),
             allowed_days: normalizeDayNumbers(inst.allowed_days)
           };
 
@@ -259,6 +264,41 @@ export const CourseAllocation = ({ instance, onClose, onUpdate }: Props) => {
       return false;
   };
 
+  // Helper: Get a teacher's allocated hours for a specific calendar year
+  const getTeacherHoursForYear = (
+      teacherId: string,
+      year: number,
+      excludeInstanceId?: string,
+      excludeSubjectId?: string
+  ) => {
+      const events = teacherSchedules[teacherId] || [];
+      return events.reduce((sum, ev) => {
+          if (excludeInstanceId && excludeSubjectId && ev.instanceId === excludeInstanceId && ev.subjectId === excludeSubjectId) {
+              return sum;
+          }
+          const evYear = new Date(ev.start).getFullYear();
+          if (evYear === year) {
+              return sum + (ev.hours || ev.baseHours || 0);
+          }
+          return sum;
+      }, 0);
+  };
+
+  // Determine the primary calendar year for the selected subject (for displaying load)
+  const getTargetYearForSubject = (subjectId: string | null) => {
+      if (subjectId) {
+          const subEvents = currentInstanceEvents.filter(e => e.subjectId === subjectId);
+          if (subEvents.length > 0) {
+              return new Date(subEvents[0].start).getFullYear();
+          }
+      }
+      if (instance.start_date) {
+          const parsedYear = new Date(instance.start_date).getFullYear();
+          if (!isNaN(parsedYear)) return parsedYear;
+      }
+      return new Date().getFullYear();
+  };
+
   const getTeacherStatus = (teacherId: string, subjectId: string) => {
       const teacher = teachers.find(t => t.id === teacherId);
       const subject = subjects.find(s => s.id === subjectId);
@@ -285,17 +325,31 @@ export const CourseAllocation = ({ instance, onClose, onUpdate }: Props) => {
       // 2. Online Mode Check
       if (teacher.trains_online && instance.delivery_mode !== 'Online') return { available: false, reason: "Online Only" };
 
-      // 3. Max Load Check
-      const teacherAllocations = globalAllocations.filter(a => a.teacher_id === teacherId);
-      let currentAnnualLoad = 0;
-      teacherAllocations.forEach(alloc => {
-          const sub = subjects.find(s => s.id === alloc.subject_id);
-          if (sub) currentAnnualLoad += (sub.hours || 0);
-      });
-      if (!teacherAllocations.some(a => a.instance_id === instance.id && a.subject_id === subject.id)) {
-          currentAnnualLoad += (subject.hours || 0);
+      // 3. Annual Max Load Check (Resets every 1 January)
+      const proposedEvents = currentInstanceEvents.filter(e => e.subjectId === subjectId);
+      const maxHours = teacher.max_hours || 800;
+
+      const proposedHoursByYear: Record<number, number> = {};
+      if (proposedEvents.length > 0) {
+          proposedEvents.forEach(ev => {
+              const yr = new Date(ev.start).getFullYear();
+              proposedHoursByYear[yr] = (proposedHoursByYear[yr] || 0) + (ev.hours || ev.baseHours || 0);
+          });
+      } else {
+          const fallbackYear = getTargetYearForSubject(subjectId);
+          proposedHoursByYear[fallbackYear] = subject.hours || 0;
       }
-      if (currentAnnualLoad > (teacher.max_hours || 800)) return { available: false, reason: "Over Max Hours" };
+
+      for (const [yearStr, addedHours] of Object.entries(proposedHoursByYear)) {
+          const yr = Number(yearStr);
+          const existingInYear = getTeacherHoursForYear(teacherId, yr, instance.id, subject.id);
+          if (existingInYear + addedHours > maxHours) {
+              return {
+                  available: false,
+                  reason: `Over ${yr} Max Hours (${Math.round(existingInYear + addedHours)}/${maxHours}h)`
+              };
+          }
+      }
 
       // 4. Weekly Day Check
       const requiredDays = subjectRequiredDays[subjectId] && subjectRequiredDays[subjectId].length > 0 
@@ -311,7 +365,6 @@ export const CourseAllocation = ({ instance, onClose, onUpdate }: Props) => {
       }
 
       // 5. Advanced Event Checking (Leave & Clashes)
-      const proposedEvents = currentInstanceEvents.filter(e => e.subjectId === subjectId);
       const existingEvents = teacherSchedules[teacherId] || [];
 
       let blackouts: any[] = [];
@@ -544,6 +597,7 @@ export const CourseAllocation = ({ instance, onClose, onUpdate }: Props) => {
   }).filter(Boolean) as Subject[];
 
   const filteredTeachers = teachers.filter(t => t.name.toLowerCase().includes(teacherSearch.toLowerCase()));
+  const displayYear = getTargetYearForSubject(selectedSubjectId);
 
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
@@ -639,9 +693,7 @@ export const CourseAllocation = ({ instance, onClose, onUpdate }: Props) => {
                         const isAvailable = currentStatus?.available ?? true;
                         const isAssignedToSelected = selectedSubjectId && getAssignedTeacherId(selectedSubjectId) === teacher.id;
 
-                        const teacherAllocations = globalAllocations.filter(a => a.teacher_id === teacher.id);
-                        let displayLoad = 0;
-                        teacherAllocations.forEach(alloc => { const sub = subjects.find(s => s.id === alloc.subject_id); if (sub) displayLoad += (sub.hours || 0); });
+                        const displayLoad = Math.round(getTeacherHoursForYear(teacher.id, displayYear));
 
                         return (
                             <button 
@@ -658,7 +710,9 @@ export const CourseAllocation = ({ instance, onClose, onUpdate }: Props) => {
                                 <div className="flex-1 min-w-0">
                                     <div className="flex justify-between items-center">
                                         <span className={`font-bold ${isAssignedToSelected ? 'text-white' : 'text-slate-800'}`}>{teacher.name}</span>
-                                        <span className={`text-[10px] font-bold ${isAssignedToSelected ? 'text-emerald-100' : 'text-slate-400'}`}>Load: {displayLoad}/{teacher.max_hours || 800}h</span>
+                                        <span className={`text-[10px] font-bold ${isAssignedToSelected ? 'text-emerald-100' : 'text-slate-400'}`}>
+                                          {displayYear} Load: {displayLoad}/{teacher.max_hours || 800}h
+                                        </span>
                                     </div>
                                     <div className={`text-xs mt-1 truncate ${isAssignedToSelected ? 'text-emerald-100' : 'text-slate-500'}`}>
                                         {!isAvailable ? <span className={`flex items-center gap-1 font-bold ${isAssignedToSelected ? 'text-red-100' : 'text-red-500'}`}><X size={12} /> Not Available ({currentStatus?.reason})</span> : <span className="flex items-center gap-1 font-bold"><CheckCircle2 size={12} className={isAssignedToSelected ? 'text-emerald-200' : 'text-emerald-600'} /> Available</span>}

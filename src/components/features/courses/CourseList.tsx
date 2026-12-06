@@ -245,7 +245,11 @@ export const CourseList = () => {
               if (!template) return;
 
               const instanceAcademicYears = getFilteredAndNormalizedYears(rawAcademicYears, (instance as any).state);
-              const normalizedInstance = { ...instance, allowed_days: normalizeDayNumbers(instance.allowed_days) };
+              const normalizedInstance = {
+                  ...instance,
+                  subject_rules: getSubjectRules(instance),
+                  allowed_days: normalizeDayNumbers(instance.allowed_days)
+              };
               
               let events = generateAllEventsForInstance(
                   normalizedInstance as any, 
@@ -301,7 +305,11 @@ export const CourseList = () => {
             if (!temp) return;
             
             const instanceAcademicYears = getFilteredAndNormalizedYears(rawAcademicYears, (inst as any).state);
-            const normalizedInst = { ...inst, allowed_days: normalizeDayNumbers(inst.allowed_days) };
+            const normalizedInst = {
+                ...inst,
+                subject_rules: getSubjectRules(inst),
+                allowed_days: normalizeDayNumbers(inst.allowed_days)
+            };
             const evs = generateAllEventsForInstance(normalizedInst as any, instanceAcademicYears, temp, subjects, teachers, getInstanceOverrides(inst));
 
             allGlobalEvents.push(...evs.map(e => ({ ...e, instanceId: inst.id })));
@@ -345,21 +353,45 @@ export const CourseList = () => {
                 const proposedEvents = allGlobalEvents.filter(e => e.instanceId === instance.id && e.subjectId === subId);
                 const requiredDays = new Set<number>();
                 
-                proposedEvents.forEach(ev => {
-                    requiredDays.add(ev.start.getDay()); 
-                });
+                // Group proposed hours by calendar year so annual caps reset every 1 January
+                const proposedHoursByYear: Record<number, number> = {};
+                if (proposedEvents.length > 0) {
+                    proposedEvents.forEach(ev => {
+                        const dt = new Date(ev.start);
+                        requiredDays.add(dt.getDay());
+                        const yr = dt.getFullYear();
+                        proposedHoursByYear[yr] = (proposedHoursByYear[yr] || 0) + (ev.hours || ev.baseHours || 0);
+                    });
+                } else {
+                    const parsedYear = instance.start_date ? new Date(instance.start_date).getFullYear() : new Date().getFullYear();
+                    const fallbackYear = isNaN(parsedYear) ? new Date().getFullYear() : parsedYear;
+                    proposedHoursByYear[fallbackYear] = subHours;
+                }
                 
                 const candidates = [...teachers].sort(() => 0.5 - Math.random());
                 let assignedTeacherId = null;
                 
                 for (const teacher of candidates) {
                     if (teacher.trains_online && instance.delivery_mode !== 'Online') continue;
-                    
-                    const teacherLoad = localAllocations
-                        .filter(a => a.teacher_id === teacher.id)
-                        .reduce((sum, a) => sum + (subjects.find(sub => sub.id === a.subject_id)?.hours || 0), 0);
-                        
-                    if (teacherLoad + subHours > (teacher.max_hours || 800)) continue;
+
+                    const existingEvents = liveTeacherSchedules[teacher.id] || [];
+                    const maxHours = teacher.max_hours || 800;
+
+                    // Annual Max Load Check (Resets every 1 January)
+                    let exceedsAnnualCap = false;
+                    for (const [yearStr, addedHours] of Object.entries(proposedHoursByYear)) {
+                        const yr = Number(yearStr);
+                        const existingInYear = existingEvents.reduce((sum, ev) => {
+                            return new Date(ev.start).getFullYear() === yr
+                                ? sum + (ev.hours || ev.baseHours || 0)
+                                : sum;
+                        }, 0);
+                        if (existingInYear + addedHours > maxHours) {
+                            exceedsAnnualCap = true;
+                            break;
+                        }
+                    }
+                    if (exceedsAnnualCap) continue;
 
                     let isAvailable = true;
                     const daysToCheck = requiredDays.size > 0 ? Array.from(requiredDays) : normalizeDayNumbers(instance.allowed_days);
@@ -374,8 +406,6 @@ export const CourseList = () => {
                     if (!isAvailable) continue;
 
                     let hasClash = false;
-                    const existingEvents = liveTeacherSchedules[teacher.id] || [];
-                    
                     for (const newEv of proposedEvents) {
                         const newStart = newEv.start.getTime();
                         const newEnd = newEv.end.getTime();
@@ -406,7 +436,7 @@ export const CourseList = () => {
             }
         }
         await loadData();
-        alert("Global allocation finished with clash detection applied.");
+        alert("Global allocation finished with annual hour caps and clash detection applied.");
     } catch (e) { 
         console.error(e); 
     } finally { 
@@ -419,7 +449,12 @@ export const CourseList = () => {
       if (!template) return;
       
       const instanceAcademicYears = getFilteredAndNormalizedYears(rawAcademicYears, (instance as any).state);
-      const normalizedInstance = { ...instance, allowed_days: normalizeDayNumbers(instance.allowed_days) };
+      const rules = getSubjectRules(instance);
+      const normalizedInstance = {
+          ...instance,
+          subject_rules: rules,
+          allowed_days: normalizeDayNumbers(instance.allowed_days)
+      };
 
       const events = generateAllEventsForInstance(normalizedInstance as any, instanceAcademicYears, template, subjects, teachers, getInstanceOverrides(instance));
 
@@ -454,7 +489,6 @@ export const CourseList = () => {
           });
       });
 
-      const rules = getSubjectRules(instance);
       const exDates = Array.isArray(rules._excluded_dates) ? rules._excluded_dates : (Array.isArray((instance as any).excluded_dates) ? (instance as any).excluded_dates : []);
       
       exDates.forEach((dStr: string) => {
@@ -631,7 +665,11 @@ export const CourseList = () => {
     let endDateStr = '';
     
     const instanceAcademicYears = getFilteredAndNormalizedYears(rawAcademicYears, (instance as any).state);
-    const normalizedInstance = { ...instance, allowed_days: normalizeDayNumbers(instance.allowed_days) };
+    const normalizedInstance = {
+        ...instance,
+        subject_rules: getSubjectRules(instance),
+        allowed_days: normalizeDayNumbers(instance.allowed_days)
+    };
     let events = generateAllEventsForInstance(
         normalizedInstance as any, 
         instanceAcademicYears, 
