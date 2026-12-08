@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { ApiService } from '../../../services/api';
 import { supabase } from '../../../services/supabase';
 import { generateAllEventsForInstance } from '../../../utils/scheduler';
+import type { SavedSession } from '../../../utils/scheduler';
 import {
   X,
   Loader2,
@@ -194,6 +195,48 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
     return getFilteredAndNormalizedYears(rawAcademicYears, formData.state);
   }, [rawAcademicYears, formData.state]);
 
+  // Shared calculation helper so live preview and database save produce identical sessions
+  const computeLiveEvents = () => {
+    if (!formData.template_id || !formData.start_date) return [];
+    const selectedTemplate = templates.find((t) => t.id === formData.template_id);
+    const mockInstance = {
+      ...formData,
+      id: 'preview',
+      scheduled_sessions: null,
+      subject_rules: {
+        ...(typeof formData.subject_rules === 'object' && formData.subject_rules !== null
+          ? formData.subject_rules
+          : {}),
+        _additional_dates: formData.additional_dates,
+        _excluded_dates: formData.excluded_dates
+      }
+    } as unknown as CourseInstance;
+
+    const mockOverrides = [
+      ...formData.additional_dates.map((d) => ({
+        instance_id: 'preview',
+        override_date: d,
+        action_type: 'add'
+      })),
+      ...formData.excluded_dates.map((d) => ({
+        instance_id: 'preview',
+        override_date: d,
+        action_type: 'remove'
+      }))
+    ];
+
+    const events = generateAllEventsForInstance(
+      mockInstance as any,
+      filteredAcademicYears,
+      selectedTemplate,
+      subjects,
+      [],
+      mockOverrides,
+      { forceRecalculate: true }
+    );
+    return events.sort((a, b) => a.start.getTime() - b.start.getTime());
+  };
+
   useEffect(() => {
     if (!formData.template_id || !formData.start_date) {
       setGeneratedEvents([]);
@@ -202,33 +245,7 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
     setCalculating(true);
 
     const timer = setTimeout(() => {
-      const selectedTemplate = templates.find((t) => t.id === formData.template_id);
-      const mockInstance = { ...formData, id: 'preview' } as unknown as CourseInstance;
-
-      const mockOverrides = [
-        ...formData.additional_dates.map((d) => ({
-          instance_id: 'preview',
-          override_date: d,
-          action_type: 'add'
-        })),
-        ...formData.excluded_dates.map((d) => ({
-          instance_id: 'preview',
-          override_date: d,
-          action_type: 'remove'
-        }))
-      ];
-
-      let events = generateAllEventsForInstance(
-        mockInstance,
-        filteredAcademicYears,
-        selectedTemplate,
-        subjects,
-        [],
-        mockOverrides
-      );
-      events = events.sort((a, b) => a.start.getTime() - b.start.getTime());
-
-      setGeneratedEvents(events);
+      setGeneratedEvents(computeLiveEvents());
       setCalculating(false);
     }, 300);
 
@@ -411,6 +428,16 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
         _excluded_dates: formData.excluded_dates
       };
 
+      // Synchronously compute and persist the exact final session dates & times
+      const finalEvents = computeLiveEvents();
+      const serializedSessions: SavedSession[] = finalEvents.map((ev) => ({
+        subjectId: ev.subjectId,
+        start: ev.start.toISOString(),
+        end: ev.end.toISOString(),
+        summary: ev.summary,
+        hours: ev.hours
+      }));
+
       const payload = {
         name: formData.name,
         template_id: formData.template_id,
@@ -422,6 +449,7 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
         scheduling_mode: formData.scheduling_mode,
         allowed_days: formData.allowed_days,
         subject_rules: finalRules,
+        scheduled_sessions: serializedSessions,
         status: initialData ? (initialData as any).status : 'active'
       };
 
@@ -472,7 +500,6 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
     })
     .filter(Boolean);
 
-  // Units in Flexible mode that do not yet have any teaching days selected
   const unscheduledSubjects =
     formData.scheduling_mode === 'flexible'
       ? resolvedSubjects.filter((sub: any) => {
@@ -487,7 +514,6 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
     estimatedCompletion = generatedEvents[generatedEvents.length - 1].start.toLocaleDateString('en-CA');
   }
 
-  // True time-overlap detection (allows morning + afternoon classes on the same day)
   const overlappingEventIds = useMemo(() => {
     const clashIds = new Set<string>();
     const sorted = [...generatedEvents].sort((a, b) => a.start.getTime() - b.start.getTime());
@@ -504,7 +530,6 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
 
   const hasOverlaps = overlappingEventIds.size > 0;
 
-  // Count total sessions per unit so we can display "#1/5"
   const unitTotalSessions: Record<string, number> = {};
   generatedEvents.forEach((ev) => {
     const key = ev.subjectId || ev.summary;
@@ -814,7 +839,6 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
                       </div>
                     </div>
 
-                    {/* Per-Unit Start Time & Hours Overrides for Consecutive Mode */}
                     {resolvedSubjects.length > 0 && (
                       <div className="pt-3 border-t border-blue-100 space-y-2">
                         <label className="block text-xs font-bold text-blue-900 flex items-center gap-1.5">
@@ -1034,7 +1058,6 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
               </div>
             </div>
 
-            {/* Units Missing Days Summary Box (Flexible Mode) */}
             {formData.scheduling_mode === 'flexible' && unscheduledSubjects.length > 0 && (
               <div className="mx-4 mt-4 p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 shadow-sm">
                 <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-800">
