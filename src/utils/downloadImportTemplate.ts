@@ -137,5 +137,5 @@ export const downloadImportTemplate = () => {
   XLSX.utils.book_append_sheet(wb, wsGuide, 'Summary_&_Guide');
 
   // Trigger instant client-side download
-  XLSX.writeFile(wb, 'RTO_Import_3Tab_Relational_Template-v2.xlsx');
+  XLSX.writeFile(wb, 'RTO_Import_3Tab_Template-v2.xlsx');
 };
