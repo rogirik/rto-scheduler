@@ -428,11 +428,17 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
       const instanceId = initialData?.id;
 
       if (initialData) {
-        const { error } = await supabase
+        const { data, error } = await supabase
           .from('course_instances')
           .update(payload)
-          .eq('id', instanceId);
+          .eq('id', instanceId)
+          .select();
         if (error) throw error;
+        if (!data || data.length === 0) {
+          throw new Error(
+            'Update blocked: 0 rows modified (check Supabase RLS policy on course_instances).'
+          );
+        }
       } else {
         const { error } = await supabase
           .from('course_instances')
