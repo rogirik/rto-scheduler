@@ -154,21 +154,19 @@ export const ScheduleCourseForm = ({ initialData, onClose, onSuccess }: Schedule
         }
 
         const extractedLocation = rules._location_name || rules._default_venue || '';
-        const extAdd = Array.isArray(rules._additional_dates) ? rules._additional_dates : [];
-        const extEx = Array.isArray(rules._excluded_dates) ? rules._excluded_dates : [];
+        const hasRulesAdd = Array.isArray(rules._additional_dates);
+        const hasRulesEx = Array.isArray(rules._excluded_dates);
 
-        const initialAdd =
-          extAdd.length > 0
-            ? extAdd
-            : Array.isArray((initialData as any).additional_dates)
-            ? (initialData as any).additional_dates
-            : [];
-        const initialEx =
-          extEx.length > 0
-            ? extEx
-            : Array.isArray((initialData as any).excluded_dates)
-            ? (initialData as any).excluded_dates
-            : [];
+        const initialAdd = hasRulesAdd
+          ? rules._additional_dates
+          : Array.isArray((initialData as any).additional_dates)
+          ? (initialData as any).additional_dates
+          : [];
+        const initialEx = hasRulesEx
+          ? rules._excluded_dates
+          : Array.isArray((initialData as any).excluded_dates)
+          ? (initialData as any).excluded_dates
+          : [];
 
         setFormData({
           name: initialData.name || '',
