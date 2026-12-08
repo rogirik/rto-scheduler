@@ -22,6 +22,7 @@ import {
 import { ApiService } from '../../../services/api';
 import { supabase } from '../../../services/supabase';
 import type { TermItem, HolidayItem } from '../../../services/api';
+import { downloadImportTemplate } from '../../../utils/downloadImportTemplate';
 
 // --- IMPORT TEAM & EXCEL MODAL ---
 import { TeamSettings } from './TeamSettings';
@@ -165,14 +166,14 @@ const DataImportPanel = () => {
             Import from Excel (.xlsx)
           </button>
 
-          <a
-            href="/RTO_Import_3Tab_Relational_Template-v2.xlsx"
-            download
+          <button
+            type="button"
+            onClick={downloadImportTemplate}
             className="px-4 py-2.5 bg-white text-slate-700 text-sm font-bold rounded-xl border border-slate-300 hover:bg-slate-100 flex items-center gap-2 transition-all"
           >
             <Download size={16} />
             Download Blank Template
-          </a>
+          </button>
         </div>
 
         {lastImportedAt && (
