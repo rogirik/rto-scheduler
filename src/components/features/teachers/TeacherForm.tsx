@@ -89,11 +89,15 @@ export const TeacherForm = ({ initialData, onClose, onSuccess }: TeacherFormProp
           } catch (e) {}
 
           filteredSubs = filteredSubs.filter((s: any) => {
-            if (!s.organization_id) return true;
-            if (resolvedOrgId) return s.organization_id === resolvedOrgId;
-            return s.user_id === user.id;
+            if (!s.organization_id || !resolvedOrgId) return true;
+            return s.organization_id === resolvedOrgId || s.user_id === user.id;
           });
         }
+
+        filteredSubs.sort((a: any, b: any) =>
+          (a.code || a.name || '').localeCompare(b.code || b.name || '')
+        );
+
         setSubjects(filteredSubs);
       } catch (e) {
         console.warn('Failed to load global form data.');
