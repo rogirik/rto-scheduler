@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import * as XLSX from 'xlsx';
 import { supabase } from '../../../services/supabase';
+import { generateAllEventsForInstance } from '../../../utils/scheduler';
+import type { SavedSession } from '../../../utils/scheduler';
 import {
   Upload,
   FileSpreadsheet,
@@ -110,6 +112,60 @@ const parseExcelTime = (val: any): string => {
   return String(val).trim();
 };
 
+// Helper: Filter and normalise academic years for a given state (matches ScheduleCourseForm)
+const getFilteredAndNormalisedYears = (rawYears: any[], targetState: string) => {
+  const cleanState = (targetState || 'VIC').toUpperCase();
+
+  return (rawYears || [])
+    .filter((y) => {
+      const s = (y.state || '').toString().toUpperCase();
+      if (s === 'NATIONAL' || s === 'ALL' || s === cleanState) return true;
+      if (y.id && String(y.id).toUpperCase().includes(`-${cleanState}`)) return true;
+      if (!s && !String(y.id).includes('-')) return true;
+      return false;
+    })
+    .map((y) => {
+      let t = y.terms;
+      while (typeof t === 'string') {
+        try {
+          t = JSON.parse(t);
+        } catch (e) {
+          break;
+        }
+      }
+      let h = y.holidays;
+      while (typeof h === 'string') {
+        try {
+          h = JSON.parse(h);
+        } catch (e) {
+          break;
+        }
+      }
+
+      const terms = (Array.isArray(t) ? t : []).map((term: any) => ({
+        ...term,
+        start_date: term.start_date || term.start,
+        end_date: term.end_date || term.end,
+        start: term.start || term.start_date,
+        end: term.end || term.end_date,
+        state: cleanState
+      }));
+
+      const holidays = (Array.isArray(h) ? h : []).map((hol: any) => ({
+        ...hol,
+        date: hol.date || hol.start || hol.start_date,
+        state: cleanState
+      }));
+
+      return {
+        ...y,
+        terms,
+        holidays,
+        id: parseInt(String(y.id).split('-')[0], 10)
+      };
+    });
+};
+
 export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
   isOpen,
   onClose,
@@ -121,6 +177,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
   const [importStatus, setImportStatus] = useState<string>('');
   const [importError, setImportError] = useState<string | null>(null);
   const [importSuccess, setImportSuccess] = useState(false);
+  const [scheduledSessionsCount, setScheduledSessionsCount] = useState(0);
 
   if (!isOpen) return null;
 
@@ -131,6 +188,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
     setImportStatus('');
     setImportError(null);
     setImportSuccess(false);
+    setScheduledSessionsCount(0);
   };
 
   const handleClose = () => {
@@ -257,6 +315,11 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
           return;
         }
 
+        const startDate = parseExcelDate(row['Start_Date']);
+        if (!startDate) {
+          warnings.push(`Cohort "${cohortCode}" has no Start_Date — it will be imported without scheduled sessions.`);
+        }
+
         const rawSched = String(row['Scheduling_Mode'] || 'consecutive').trim().toLowerCase();
         const schedulingMode: 'consecutive' | 'flexible' =
           rawSched === 'flexible' ? 'flexible' : 'consecutive';
@@ -267,7 +330,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
           deliveryMode: String(row['Delivery_Mode'] || 'On Campus').trim(),
           state: String(row['State'] || 'VIC').trim().toUpperCase(),
           schedulingMode,
-          startDate: parseExcelDate(row['Start_Date']),
+          startDate,
           days: parseAllowedDays(row['Days']),
           startTime: parseExcelTime(row['Start_Time']),
           hoursPerSession: Number(row['Hours_Per_Session']) || 3,
@@ -288,16 +351,19 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
     setImportError(null);
 
     try {
-      // 0. Resolve current user & organization_id for RLS
-      setImportStatus('Checking permissions...');
+      // 0. Resolve current user, organization_id, and academic years
+      setImportStatus('Checking permissions & loading term calendars...');
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) throw new Error('You must be signed in to import data.');
 
-      const { data: profile } = await supabase
-        .from('user_profiles')
-        .select('organization_id')
-        .eq('id', user.id)
-        .maybeSingle();
+      const [{ data: profile }, { data: rawAcademicYears }] = await Promise.all([
+        supabase
+          .from('user_profiles')
+          .select('organization_id')
+          .eq('id', user.id)
+          .maybeSingle(),
+        supabase.from('academic_years').select('*')
+      ]);
 
       const orgId = profile?.organization_id || null;
 
@@ -307,10 +373,13 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
       setImportStatus(`Importing ${preview.units.length} units...`);
       const { data: existingSubjects } = await supabase
         .from('subjects')
-        .select('id, name');
+        .select('id, name, hours');
 
       const unitCodeToId: Record<string, string> = {};
+      const subjectsMap: Record<string, any> = {};
+
       (existingSubjects || []).forEach((s: any) => {
+        subjectsMap[s.id] = s;
         if (s.name) {
           const leadingCode = s.name.trim().split(/\s+/)[0].toUpperCase();
           unitCodeToId[leadingCode] = s.id;
@@ -322,12 +391,14 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
         const fullName = u.name && u.name !== u.code ? `${u.code} ${u.name}` : u.code;
 
         if (unitCodeToId[key]) {
+          const id = unitCodeToId[key];
           const { error: updErr } = await supabase
             .from('subjects')
             .update({ name: fullName, hours: u.hours })
-            .eq('id', unitCodeToId[key]);
+            .eq('id', id);
 
           if (updErr) throw new Error(`Unit "${u.code}" update failed: ${updErr.message}`);
+          subjectsMap[id] = { id, name: fullName, hours: u.hours };
         } else {
           const { data: inserted, error: subErr } = await supabase
             .from('subjects')
@@ -344,8 +415,11 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
 
           if (subErr) throw new Error(`Unit "${u.code}" insert failed: ${subErr.message}`);
           unitCodeToId[key] = inserted.id;
+          subjectsMap[inserted.id] = { id: inserted.id, name: fullName, hours: u.hours };
         }
       }
+
+      const allSubjectsForScheduler = Object.values(subjectsMap);
 
       // ------------------------------------------------------------------
       // STAGE 2: Upsert / Match Qualifications into `course_templates`
@@ -355,7 +429,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
         .from('course_templates')
         .select('id, code, name');
 
-      const qualCodeToId: Record<string, string> = {};
+      const qualCodeToTemplate: Record<string, any> = {};
 
       for (const q of preview.qualifications) {
         // Collect linked unit IDs in top-to-bottom row order from Tab 2
@@ -381,7 +455,12 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
             .eq('id', existing.id);
 
           if (updErr) throw new Error(`Qualification "${q.code}" update failed: ${updErr.message}`);
-          qualCodeToId[q.code] = existing.id;
+          qualCodeToTemplate[q.code] = {
+            id: existing.id,
+            code: q.code,
+            name: q.name,
+            sequenced_subjects: sequencedSubjects
+          };
         } else {
           const { data: inserted, error: tplErr } = await supabase
             .from('course_templates')
@@ -396,14 +475,19 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
             .single();
 
           if (tplErr) throw new Error(`Qualification "${q.code}" insert failed: ${tplErr.message}`);
-          qualCodeToId[q.code] = inserted.id;
+          qualCodeToTemplate[q.code] = {
+            id: inserted.id,
+            code: q.code,
+            name: q.name,
+            sequenced_subjects: sequencedSubjects
+          };
         }
       }
 
       // ------------------------------------------------------------------
-      // STAGE 3: Upsert / Match Cohorts into `course_instances`
+      // STAGE 3: Upsert Cohorts & Auto-Schedule into `course_instances`
       // ------------------------------------------------------------------
-      setImportStatus(`Importing ${preview.cohorts.length} cohorts...`);
+      setImportStatus(`Scheduling ${preview.cohorts.length} cohorts...`);
       const { data: existingInstances } = await supabase
         .from('course_instances')
         .select('id, name');
@@ -413,16 +497,67 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
         if (inst.name) existingInstanceMap[inst.name.trim().toUpperCase()] = inst.id;
       });
 
-      for (const c of preview.cohorts) {
-        const templateId = qualCodeToId[c.qualCode];
-        if (!templateId) continue;
+      let totalSessionsCreated = 0;
 
-        const subjectRules: Record<string, any> = {};
-        if (c.venue) subjectRules._default_venue = c.venue;
+      for (const c of preview.cohorts) {
+        const template = qualCodeToTemplate[c.qualCode];
+        if (!template) continue;
+
+        const subjectRules: Record<string, any> = {
+          _additional_dates: [],
+          _excluded_dates: []
+        };
+        if (c.venue) {
+          subjectRules._location_name = c.venue;
+          subjectRules._default_venue = c.venue;
+        }
+
+        const existingId = existingInstanceMap[c.cohortCode.toUpperCase()];
+
+        // Generate exact scheduled_sessions using the cohort's state calendar
+        let serializedSessions: SavedSession[] | null = null;
+        if (c.startDate) {
+          const stateYears = getFilteredAndNormalisedYears(rawAcademicYears || [], c.state);
+          const tempInstance = {
+            id: existingId || `import-${c.cohortCode}`,
+            name: c.cohortCode,
+            template_id: template.id,
+            start_date: c.startDate,
+            start_time: c.startTime,
+            hours_per_day: c.hoursPerSession,
+            allowed_days: c.days,
+            delivery_mode: c.deliveryMode,
+            state: c.state,
+            scheduling_mode: c.schedulingMode,
+            subject_rules: subjectRules,
+            scheduled_sessions: null
+          };
+
+          const generatedEvents = generateAllEventsForInstance(
+            tempInstance as any,
+            stateYears,
+            template,
+            allSubjectsForScheduler,
+            [],
+            [],
+            { forceRecalculate: true }
+          ).sort((a, b) => a.start.getTime() - b.start.getTime());
+
+          if (generatedEvents.length > 0) {
+            serializedSessions = generatedEvents.map((ev) => ({
+              subjectId: ev.subjectId,
+              start: ev.start.toISOString(),
+              end: ev.end.toISOString(),
+              summary: ev.summary,
+              hours: ev.hours
+            }));
+            totalSessionsCreated += serializedSessions.length;
+          }
+        }
 
         const payload = {
           name: c.cohortCode,
-          template_id: templateId,
+          template_id: template.id,
           start_date: c.startDate || null,
           start_time: c.startTime,
           hours_per_day: c.hoursPerSession,
@@ -431,10 +566,9 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
           state: c.state,
           scheduling_mode: c.schedulingMode,
           subject_rules: subjectRules,
+          scheduled_sessions: serializedSessions,
           status: 'active'
         };
-
-        const existingId = existingInstanceMap[c.cohortCode.toUpperCase()];
 
         if (existingId) {
           const { error: updErr } = await supabase
@@ -460,6 +594,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
         }
       }
 
+      setScheduledSessionsCount(totalSessionsCreated);
       setImportSuccess(true);
       setImportStatus('Import complete!');
       onImportComplete();
@@ -500,9 +635,9 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
           {importSuccess ? (
             <div className="py-10 text-center space-y-3">
               <CheckCircle2 size={48} className="text-emerald-500 mx-auto" />
-              <h3 className="text-xl font-bold text-slate-800">Import Successful</h3>
+              <h3 className="text-xl font-bold text-slate-800">Import &amp; Scheduling Successful</h3>
               <p className="text-sm text-slate-500">
-                Loaded {preview?.qualifications.length} qualifications, {preview?.units.length} units, and {preview?.cohorts.length} cohorts into your scheduler.
+                Loaded {preview?.qualifications.length} qualifications, {preview?.units.length} units, and {preview?.cohorts.length} cohorts ({scheduledSessionsCount} scheduled sessions locked in).
               </p>
               <button
                 onClick={handleClose}
